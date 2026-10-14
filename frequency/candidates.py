@@ -56,45 +56,10 @@ def exhaustive_menu_size(K):
     return composition_count(K) ** 3
 
 
-def generate_exhaustive_menu(K, position_id, codon_to_aa, max_candidates=None,
-                             stop_policy='allow'):
-    """All candidates on the ``1/K`` grid for one position.
-
-    ``max_candidates`` is a guard, not permission to truncate: exceeding it
-    raises with a size estimate rather than silently returning a partial menu,
-    because a partial menu would make any "exact" claim false.
-
-    Efficiency note: this materialises every candidate, which is only sane for
-    small ``K``.  Large ``K`` should use an imported menu, or a generator with
-    the dominance filter applied during construction.
-    """
-    estimate = exhaustive_menu_size(K)
-
-    if max_candidates is not None and estimate > max_candidates:
-        raise ValueError(
-            'exhaustive generation at K={} would build {} candidates for one '
-            'position, above max_candidates={}. Supply an imported menu or '
-            'raise the guard deliberately.'.format(estimate, K, max_candidates)
-        )
-
-    rows = nucleotide_compositions(K)
-    menu = []
-
-    for index, counts in enumerate(product(rows, repeat=3)):
-        candidate = Candidate(
-            candidate_id='p{}_c{}'.format(position_id, index),
-            position_id=position_id,
-            K=K,
-            counts=tuple(counts),
-        )
-        metadata = inspect_candidate(candidate, codon_to_aa, origin='exhaustive')
-
-        if stop_policy == 'forbid' and metadata.stop_numerator > 0:
-            continue
-
-        menu.append(metadata)
-
-    return menu
+# Candidate generation lives in :mod:`frequency.generation`, which applies the
+# reductions during construction instead of building the full grid first.
+# Materialising 23,393,656 candidates per position and pruning afterwards is
+# not viable, so there is deliberately no "generate everything" function here.
 
 
 def load_menus(raw, K, codon_to_aa, stop_policy='allow'):

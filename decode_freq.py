@@ -23,6 +23,7 @@ from pathlib import Path
 from frequency.candidates import load_menus
 from frequency.common_model import prepare_problem
 from frequency.config import config_from_dict
+from frequency.generation import generate_menus
 from frequency.probability import translation_table
 from frequency.reporting import build_report
 from frequency.solve import solve
@@ -40,24 +41,28 @@ def load_problem(config_path, formulation=None, prune=None):
 
     config = config_from_dict(raw)
 
-    if config.candidate_mode != 'imported':
-        raise NotImplementedError(
-            'only candidate_mode "imported" is wired into the CLI; exhaustive '
-            'generation is available through frequency.candidates and needs an '
-            'explicit size guard'
-        )
+    codon_to_aa = translation_table(config.genetic_code_id)
 
     candidate_path = config_path.parent / raw['candidate_file']
 
     with open(candidate_path) as handle:
         candidate_data = json.load(handle)
 
-    codon_to_aa = translation_table(config.genetic_code_id)
-
-    menus = load_menus(
-        candidate_data['menus'], config.K, codon_to_aa,
-        stop_policy=config.stop_policy,
-    )
+    if config.candidate_mode == 'exhaustive':
+        # The menu is built already pruned: the full grid is never created.
+        menus = generate_menus(
+            config.K,
+            candidate_data['targets'],
+            codon_to_aa,
+            enforce_dna_support=config.library_size_mode == 'support_sum_exact23',
+            stop_policy=config.stop_policy,
+            max_grid=config.max_candidate_grid,
+        )
+    else:
+        menus = load_menus(
+            candidate_data['menus'], config.K, codon_to_aa,
+            stop_policy=config.stop_policy,
+        )
 
     if prune is None:
         prune = raw.get('prune_candidates', True)

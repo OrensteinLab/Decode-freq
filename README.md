@@ -131,6 +131,48 @@ solver marks the target covered, and the verifier catches it
 (`test_verifier_catches_a_claim_made_within_solver_tolerance`). A result that
 fails verification is reported as failed, never as frequency-feasible.
 
+## Candidate menus are built already pruned
+
+The full grid at a position is `C(K+3,3)**3` candidates — **23,393,656** at
+`K=10`. That is never built. `frequency/generation.py` applies two exact
+reductions during construction, so the menu that reaches the MILP is tiny:
+
+| amino acids needed at the position | useful bases | restricted grid | final menu |
+|---|---|---|---|
+| `Q` | C / A / A,G | 11 | **1** |
+| `Q,H` | C / A / ACGT | 286 | **11** |
+| `K,R` | A,C / A,G | 34,606 | **11** |
+| `Q,H,L` | C,T / A,T | 34,606 | **111** |
+| `I,L,M,V` | ACGT / T | 81,796 | **616** |
+| `A,C,D,E,F,G` | — | 899,756 | **8,649** |
+| all 20 | ACGT / ACGT / ACGT | 23,393,656 | guard refuses |
+
+**1. Useful bases.** Only the amino acids some target needs at a position can
+contribute to coverage there. A base appearing in no codon for any of them
+contributes nothing to any relevant numerator, so moving its mass onto a base
+that does contribute weakly increases every needed numerator *and* weakly
+decreases the DNA support — the candidate using it is dominated. The grid is
+therefore restricted to useful bases before anything is enumerated.
+
+This is where nearly all of the reduction comes from, because the genetic code
+is highly structured in its first two bases. Needing only Q and H pins base one
+to C and base two to A, leaving base three free.
+
+**2. Signature pruning.** All the model can see of a candidate is its numerators
+for the needed amino acids, plus its DNA support when a budget is enforced.
+Candidates sharing that signature are interchangeable, so one representative is
+kept; and a candidate is dropped when another matches or beats it on every
+needed amino acid at no greater support.
+
+Both reductions are exact — `test_generated_menu_matches_brute_force_at_small_K`
+checks the generated menu signature-for-signature against pruning the entire
+grid at `K=2`, and
+`test_generated_menu_gives_the_same_optimum_as_the_full_grid` checks the MILP
+optimum is unchanged.
+
+Set `"candidate_mode": "exhaustive"` to use generated menus; `"imported"` reads
+them from the candidate file instead.
+
 ## Why the legacy codon table does not carry over
 
 Legacy DeCoDe collapses degenerate codons that encode the *same set* of amino
@@ -152,11 +194,11 @@ lower bounds or profile matching.
   A gap is not an amino acid and not a stop, and if different alignment paths
   produce the same physical sequence their probabilities would need summing.
   Unsupported input is rejected rather than padded or stripped.
-- **Menu size.** A nucleotide distribution on the `1/K` grid is a composition
-  of `K` into four parts, so there are `C(K+3,3)` of them and `C(K+3,3)**3`
-  candidates per position — 286 and 23,393,656 at `K=10`. Exhaustive
-  generation is guarded and a restricted menu is always labelled restricted.
-  Neither formulation solves this menu-size problem.
+- **Menu size.** Handled by generation-time pruning (see below), but the guard
+  still bites when a position needs many amino acids: at 20 amino acids the
+  useful-base reduction cannot help and the grid stays at 23,393,656. Such a
+  position needs an imported menu, a smaller `K`, or a deliberately raised
+  `max_candidate_grid`. It is refused, never silently truncated.
 - **Scope of "exact".** No binning in the probability map, for the supplied
   candidate menus. Not an optimum over all continuous distributions, not over
   candidates never offered, not exact solver arithmetic, and not a promise that

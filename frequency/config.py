@@ -189,6 +189,7 @@ class FrequencyConfig:
     stop_policy: str = 'allow'
     candidate_mode: str = 'imported'
     candidate_file: Optional[str] = None
+    max_candidate_grid: int = 2_000_000
     genetic_code_id: int = 1
     target_weights: Optional[Mapping[str, Fraction]] = None
     library_size_mode: str = 'none'
@@ -377,6 +378,7 @@ def config_from_dict(raw):
         stop_policy=raw.get('stop_policy', 'allow'),
         candidate_mode=raw.get('candidate_mode', 'imported'),
         candidate_file=raw.get('candidate_file'),
+        max_candidate_grid=raw.get('max_candidate_grid', 2_000_000),
         genetic_code_id=raw.get('genetic_code_id', 1),
         target_weights=target_weights,
         library_size_mode=raw.get('library_size_mode', 'none'),
