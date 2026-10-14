@@ -1,0 +1,27 @@
+{
+  "frequency_formulation": "exact",
+  "K": 10,
+  "n_templates": 2,
+  "candidate_mode": "imported",
+  "candidate_file": "toy_candidates.json",
+  "mixing_mode": "equal",
+  "threshold": {
+    "mode": "explicit",
+    "value": "0.2"
+  },
+  "target_weights": "uniform",
+  "stop_policy": "allow",
+  "library_size_mode": "none",
+  "slot_policy": "all_slots_count",
+  "bins": {
+    "log_bin_width": 0.1,
+    "include_probability_one_singleton": true
+  },
+  "solver": {
+    "time_limit_seconds": 300,
+    "relative_mip_gap": 0.0,
+    "threads": 4,
+    "seed": 1
+  },
+  "require_postvalidation": true
+}

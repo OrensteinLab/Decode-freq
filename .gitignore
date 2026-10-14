@@ -15,3 +15,6 @@ gurobi.lic
 
 # Test and tooling caches
 .pytest_cache/
+
+# Run outputs
+results/
