@@ -1,0 +1,17 @@
+# Byte-compiled files
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+.venv/
+
+# Gurobi
+gurobi.log
+gurobi.lic
+
+# Notebooks (only used for prototyping)
+*.ipynb
+.ipynb_checkpoints/
+
+# Test and tooling caches
+.pytest_cache/
