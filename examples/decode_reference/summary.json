@@ -1,0 +1,230 @@
+{
+  "source": "https://github.com/OrensteinLab/DeCoDe",
+  "description": "DeCoDe published results, for comparison. DeCoDe caps total library size at the limit M; this project instead enforces a per-sequence frequency floor f, so the numbers answer different questions.",
+  "decode_run_parameters": {
+    "time_limit_s": 172800,
+    "threads": 12,
+    "bins": {
+      "gfp_239": 100,
+      "gfp_exclude_long": 100,
+      "1xbi": null
+    }
+  },
+  "datasets": {
+    "1xbi": {
+      "decode_name": "1xbi",
+      "n_sequences": 200,
+      "n_variable_positions": 9,
+      "limits": {
+        "320000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 157,
+            "total_lib_size": 63700992,
+            "on_target_p": 2.3338202749914238e-06,
+            "construct_time": 7.654695272445679,
+            "solve_time": 9.28941798210144,
+            "total_time": 16.94411325454712,
+            "source_file": "1xbi_320000000_1.json"
+          },
+          "4": {
+            "solution_optimal": false,
+            "n_covered": 191,
+            "total_lib_size": 86716512,
+            "on_target_p": 2.8724410983782837e-06,
+            "construct_time": 145.0987467765808,
+            "solve_time": 172800.3821709156,
+            "total_time": 172945.48091769218,
+            "source_file": "1xbi_320000000_4.json"
+          }
+        }
+      }
+    },
+    "gfp": {
+      "decode_name": "gfp_239",
+      "n_sequences": 94,
+      "n_variable_positions": 73,
+      "limits": {
+        "1000000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 42,
+            "total_lib_size": 668860416,
+            "on_target_p": 5.494419929912547e-08,
+            "construct_time": 26.864667654037476,
+            "solve_time": 37.64317083358765,
+            "total_time": 64.50783848762512,
+            "source_file": "gfp_239_1000000000_1.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 62,
+            "total_lib_size": 759693312,
+            "on_target_p": 8.620784781073442e-08,
+            "construct_time": 73.00244355201721,
+            "solve_time": 4471.816531181335,
+            "total_time": 4544.818974733353,
+            "source_file": "gfp_239_1000000000_2.json"
+          }
+        },
+        "100000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 38,
+            "total_lib_size": 66060288,
+            "on_target_p": 5.03328111436632e-07,
+            "construct_time": 30.754860639572144,
+            "solve_time": 29.09617304801941,
+            "total_time": 59.85103368759155,
+            "source_file": "gfp_239_100000000_1.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 57,
+            "total_lib_size": 94371840,
+            "on_target_p": 6.039937337239581e-07,
+            "construct_time": 50.73665976524353,
+            "solve_time": 7176.295289039612,
+            "total_time": 7227.031948804855,
+            "source_file": "gfp_239_100000000_2.json"
+          }
+        },
+        "10000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 32,
+            "total_lib_size": 8257536,
+            "on_target_p": 3.39084201388889e-06,
+            "construct_time": 17.895922899246216,
+            "solve_time": 34.05961608886719,
+            "total_time": 51.9555389881134,
+            "source_file": "gfp_239_10000000_1.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 50,
+            "total_lib_size": 7372800,
+            "on_target_p": 6.781684027777778e-06,
+            "construct_time": 64.37482953071594,
+            "solve_time": 6610.726895093918,
+            "total_time": 6675.101724624634,
+            "source_file": "gfp_239_10000000_2.json"
+          }
+        },
+        "1000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 26,
+            "total_lib_size": 884736,
+            "on_target_p": 2.9387297453703685e-05,
+            "construct_time": 12.96273922920227,
+            "solve_time": 117.60257411003113,
+            "total_time": 130.5653133392334,
+            "source_file": "gfp_239_1000000_1.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 45,
+            "total_lib_size": 952320,
+            "on_target_p": 4.72530241935484e-05,
+            "construct_time": 66.19495463371277,
+            "solve_time": 17685.072700977325,
+            "total_time": 17751.26765561104,
+            "source_file": "gfp_239_1000000_2.json"
+          }
+        },
+        "100000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 21,
+            "total_lib_size": 86016,
+            "on_target_p": 0.00021362304687499992,
+            "construct_time": 15.488467931747437,
+            "solve_time": 49.87217688560486,
+            "total_time": 65.3606448173523,
+            "source_file": "gfp_239_100000_1.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 38,
+            "total_lib_size": 98304,
+            "on_target_p": 0.0003865559895833335,
+            "construct_time": 43.5625376701355,
+            "solve_time": 12346.849107027054,
+            "total_time": 12390.41164469719,
+            "source_file": "gfp_239_100000_2.json"
+          }
+        }
+      }
+    },
+    "gfp_full": {
+      "decode_name": "gfp_exclude_long",
+      "n_sequences": 131,
+      "n_variable_positions": 82,
+      "limits": {
+        "10000000": {
+          "1": {
+            "solution_optimal": true,
+            "n_covered": 32,
+            "total_lib_size": 9437184,
+            "on_target_p": 3.39084201388889e-06,
+            "construct_time": 22.36419129371643,
+            "solve_time": 112.74455213546753,
+            "total_time": 135.10874342918396,
+            "source_file": "gfp_exclude_long_10000000_1.json"
+          },
+          "12": {
+            "solution_optimal": false,
+            "n_covered": 121,
+            "total_lib_size": 7640832,
+            "on_target_p": 1.9023944805194788e-05,
+            "construct_time": 1360.6031875610352,
+            "solve_time": 172805.59214878082,
+            "total_time": 174166.19533634186,
+            "source_file": "gfp_exclude_long_10000000_12.json"
+          },
+          "2": {
+            "solution_optimal": true,
+            "n_covered": 50,
+            "total_lib_size": 9437184,
+            "on_target_p": 5.2981906467013845e-06,
+            "construct_time": 70.3161792755127,
+            "solve_time": 58004.48250198364,
+            "total_time": 58074.798681259155,
+            "source_file": "gfp_exclude_long_10000000_2.json"
+          },
+          "3": {
+            "solution_optimal": false,
+            "n_covered": 66,
+            "total_lib_size": 9093120,
+            "on_target_p": 6.987189604377113e-06,
+            "construct_time": 149.57574772834778,
+            "solve_time": 172802.61750006676,
+            "total_time": 172952.1932477951,
+            "source_file": "gfp_exclude_long_10000000_3.json"
+          },
+          "4": {
+            "solution_optimal": false,
+            "n_covered": 74,
+            "total_lib_size": 7512064,
+            "on_target_p": 1.0734826476130647e-05,
+            "construct_time": 225.259699344635,
+            "solve_time": 172802.05287003517,
+            "total_time": 173027.3125693798,
+            "source_file": "gfp_exclude_long_10000000_4.json"
+          },
+          "8": {
+            "solution_optimal": false,
+            "n_covered": 103,
+            "total_lib_size": 8595200,
+            "on_target_p": 1.5757696390658174e-05,
+            "construct_time": 1020.4305064678192,
+            "solve_time": 172804.01713895798,
+            "total_time": 173824.4476454258,
+            "source_file": "gfp_exclude_long_10000000_8.json"
+          }
+        }
+      }
+    }
+  }
+}

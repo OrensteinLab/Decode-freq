@@ -1,0 +1,45 @@
+# Gurobi WLS credentials -- a licence secret, never commit it.
+# Copy gurobi.json.example and fill in your own.
+gurobi.json
+gurobi.log
+
+# Run logs and anything else written while solving
+logs/*
+!logs/.gitkeep
+
+# Solver output.  
+# somewhere to write.
+results/*
+!results/.gitkeep
+
+# The formulation write-ups, the proposal and the DeCoDe paper are kept
+# locally only -- the model itself is documented in the README and in the
+# module docstrings.
+docs/
+
+# Figures, including the scripts that build them.
+figures/
+ 
+# Precomputed candidate sets belong in candidates/, gzipped. Loose ones
+# elsewhere are scratch output from scripts/generate_candidates.py.
+/*candidates*.json
+results/*candidates*.json
+candidates/*.json
+
+# 1XBI at step 0.1 compresses to 101 MB, just over GitHub's 100 MB hard limit,
+# so it cannot be pushed without Git LFS. Regenerate it with
+#   python3 scripts/generate_candidates.py 1xbi --step 0.1 --gpu \
+#       --out candidates/1xbi_step0.1.json.gz
+candidates/1xbi_step0.1.json.gz
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store

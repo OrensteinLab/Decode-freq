@@ -1,0 +1,11 @@
+Click>=7.0
+gurobipy>=9.0
+numpy>=1.16.4
+
+# Only needed to read ClustalW .aln input; the JSON files in examples/ work without it.
+biopython>=1.73
+
+# Only needed for the --gpu candidate-generation backend. Not installed here
+# because the right build depends on the machine's CUDA version -- see
+# https://pytorch.org/get-started/locally/ and docs/gpu_notes.md.
+# torch
