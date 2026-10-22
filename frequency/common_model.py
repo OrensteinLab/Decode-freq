@@ -162,6 +162,12 @@ def build_common_model(prepared, name='frequency'):
         model.Params.MIPGap = config.solver.relative_mip_gap
     model.Params.Seed = config.solver.seed
 
+    # Scale the tolerances to the smallest threshold. See SolverConfig.
+    for name, value in config.solver.tolerances_for(
+        min(prepared.thresholds.values())
+    ).items():
+        setattr(model.Params, name, value)
+
     # One candidate per template per position.  The selection belongs to the
     # template, not to a target: every target is evaluated against the same
     # physical design.

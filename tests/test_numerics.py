@@ -373,3 +373,49 @@ def test_unequal_target_lengths_are_refused(toy_menus):
 
     with pytest.raises(ValueError, match='same length'):
         prepare(toy_menus, config, targets=['QQ', 'Q'])
+
+
+# --------------------------------------------------------------------------
+# tolerance scaling
+# --------------------------------------------------------------------------
+
+def test_tolerances_tighten_for_small_thresholds():
+    """Gurobi's feasibility tolerance is absolute, so it must track the
+    threshold. Measured breakdown with the defaults begins around 1e-4."""
+    solver = SolverConfig()
+
+    loose = solver.tolerances_for(Fraction(1, 100))
+    tight = solver.tolerances_for(Fraction(1, 10 ** 6))
+
+    assert loose['FeasibilityTol'] == 1e-6
+    assert loose['NumericFocus'] == 0
+    assert tight['FeasibilityTol'] == 1e-9
+    assert tight['IntFeasTol'] == 1e-9
+    assert tight['NumericFocus'] == 3
+
+
+def test_explicit_tolerances_are_honoured():
+    solver = SolverConfig(feasibility_tol=1e-7, numeric_focus=1)
+    chosen = solver.tolerances_for(Fraction(1, 10 ** 8))
+
+    assert chosen['FeasibilityTol'] == 1e-7
+    assert chosen['NumericFocus'] == 1
+
+
+def test_tight_tolerances_make_a_small_threshold_verifiable():
+    """The regression this guards: at 1e-6 with default tolerances the solver
+    claimed coverage it did not have, and only the verifier caught it.
+
+    With tolerances scaled to the threshold the claim becomes true, so the
+    design is both reported and verified. The verifier stays the authority
+    either way; this only stops it from having to reject good work.
+    """
+    length = 8
+    menus = deep_menus(length)
+    target = 'Q' * length
+
+    config = make_config(Fraction(1, 10 ** 7), n_templates=1)
+    result = solve(prepare(menus, config, targets=[target]), 'exact')
+
+    assert result.has_incumbent
+    assert result.verification.status == 'passed'

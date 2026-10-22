@@ -150,11 +150,48 @@ def _at_least_one_threshold(failure_probability, n_samples):
 
 @dataclass(frozen=True)
 class SolverConfig:
+    """Solver settings, including the numerical tolerances.
+
+    Gurobi's feasibility tolerance is **absolute**, so a coverage constraint
+    ``P >= f*x`` with ``f`` near that tolerance can be satisfied by a design
+    that misses ``f``.  With the defaults, measured breakdown begins around
+    ``f = 1e-4``.  ``feasibility_tol=None`` means "choose from the thresholds",
+    which :func:`tolerances_for` does.
+
+    Tightening tolerances is not a proof of anything: the independent verifier
+    remains the authority on whether a design meets its thresholds.
+    """
+
     time_limit_seconds: float = 0.0
     relative_mip_gap: float = 0.0
     threads: int = 0
     seed: int = 1
     verbose: bool = False
+    feasibility_tol: Optional[float] = None
+    int_feasibility_tol: Optional[float] = None
+    numeric_focus: Optional[int] = None
+
+    def tolerances_for(self, smallest_threshold):
+        """Tolerances to use given the smallest threshold in the problem.
+
+        Anything set explicitly is honoured. Otherwise, thresholds at or below
+        1e-4 get the tightest tolerances Gurobi allows and its highest numeric
+        focus, because the default 1e-6 is not far enough below them to make
+        the coverage constraint meaningful.
+        """
+        tight = float(smallest_threshold) <= 1e-4
+
+        return {
+            'FeasibilityTol': self.feasibility_tol
+                if self.feasibility_tol is not None
+                else (1e-9 if tight else 1e-6),
+            'IntFeasTol': self.int_feasibility_tol
+                if self.int_feasibility_tol is not None
+                else (1e-9 if tight else 1e-5),
+            'NumericFocus': self.numeric_focus
+                if self.numeric_focus is not None
+                else (3 if tight else 0),
+        }
 
 
 @dataclass(frozen=True)
@@ -398,6 +435,9 @@ def config_from_dict(raw):
             threads=solver_raw.get('threads', 0),
             seed=solver_raw.get('seed', 1),
             verbose=solver_raw.get('verbose', False),
+            feasibility_tol=solver_raw.get('feasibility_tol'),
+            int_feasibility_tol=solver_raw.get('int_feasibility_tol'),
+            numeric_focus=solver_raw.get('numeric_focus'),
         ),
         require_postvalidation=raw.get('require_postvalidation', True),
     )
