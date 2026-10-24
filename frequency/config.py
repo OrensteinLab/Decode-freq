@@ -167,6 +167,8 @@ class SolverConfig:
     threads: int = 0
     seed: int = 1
     verbose: bool = False
+    presolve: Optional[int] = None
+    integrality_focus: bool = True
     feasibility_tol: Optional[float] = None
     int_feasibility_tol: Optional[float] = None
     numeric_focus: Optional[int] = None
@@ -191,6 +193,11 @@ class SolverConfig:
             'NumericFocus': self.numeric_focus
                 if self.numeric_focus is not None
                 else (3 if tight else 0),
+            # A scaled chain leaks through ``W <= S*b`` when a binary sits just
+            # inside the integrality tolerance: the leak is ``S*IntFeasTol``
+            # against a requirement of ``S*f``, so raising S cannot help and
+            # only the integrality side can.
+            'IntegralityFocus': 1 if (tight and self.integrality_focus) else 0,
         }
 
 
@@ -221,8 +228,12 @@ class FrequencyConfig:
     n_templates: int
     threshold: ThresholdPolicy
     frequency_formulation: str = 'exact'
+    # Units for the exact chain's continuous variables: they carry S*P rather
+    # than P.  See frequency.exact_model.
+    probability_scale: int = 1000000
     mixing_mode: str = 'equal'
     mixing_weights: Optional[Sequence[Fraction]] = None
+    mixing_weight_step: Optional[Fraction] = None
     stop_policy: str = 'allow'
     candidate_mode: str = 'imported'
     candidate_file: Optional[str] = None
@@ -288,6 +299,28 @@ class FrequencyConfig:
             raise ValueError(
                 'mixing_weights may only be supplied with mixing_mode "fixed"'
             )
+
+        if self.mixing_weight_step is not None:
+            if self.mixing_mode != 'optimized':
+                raise ValueError(
+                    'mixing_weight_step may only be supplied with '
+                    'mixing_mode "optimized"'
+                )
+
+            step = self.mixing_weight_step
+
+            if not 0 < step <= 1:
+                raise ValueError(
+                    'mixing_weight_step must lie in (0, 1], got {}'.format(step)
+                )
+
+            # The grid must contain 1, or the weights cannot sum to it.
+            if Fraction(1) % step != 0:
+                raise ValueError(
+                    'mixing_weight_step must divide 1 exactly, got {}'.format(
+                        step
+                    )
+                )
 
     def _validate_size_budget(self):
         if self.library_size_mode == 'support_sum_exact23':
@@ -384,6 +417,12 @@ def config_from_dict(raw):
     bins_raw = raw.get('bins', {})
     solver_raw = raw.get('solver', {})
 
+    mixing_weight_step = raw.get('mixing_weight_step')
+    if mixing_weight_step is not None:
+        mixing_weight_step = exact_fraction(
+            mixing_weight_step, 'mixing weight step'
+        )
+
     mixing_weights = raw.get('mixing_weights')
     if mixing_weights is not None:
         mixing_weights = [
@@ -410,7 +449,9 @@ def config_from_dict(raw):
         n_templates=raw['n_templates'],
         threshold=threshold_policy_from_dict(raw['threshold']),
         frequency_formulation=raw.get('frequency_formulation', 'exact'),
+        probability_scale=raw.get('probability_scale', 1000000),
         mixing_mode=raw.get('mixing_mode', 'equal'),
+        mixing_weight_step=mixing_weight_step,
         mixing_weights=mixing_weights,
         stop_policy=raw.get('stop_policy', 'allow'),
         candidate_mode=raw.get('candidate_mode', 'imported'),
@@ -434,6 +475,8 @@ def config_from_dict(raw):
             relative_mip_gap=solver_raw.get('relative_mip_gap', 0.0),
             threads=solver_raw.get('threads', 0),
             seed=solver_raw.get('seed', 1),
+            presolve=solver_raw.get('presolve'),
+            integrality_focus=solver_raw.get('integrality_focus', True),
             verbose=solver_raw.get('verbose', False),
             feasibility_tol=solver_raw.get('feasibility_tol'),
             int_feasibility_tol=solver_raw.get('int_feasibility_tol'),

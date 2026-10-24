@@ -245,10 +245,24 @@ def _weighted_contribution(model, variables, r, selectors, lower_probabilities,
 
 
 def build_bins_model(prepared, variables):
-    """Add the conservative probability model and coverage to a common model."""
+    """Add the conservative probability model and coverage to a common model.
+
+    The bin levels are probabilities, so on a real instance they sit around
+    ``1e-9``.  They are expressed in the same scaled units the exact chain
+    uses, so one coverage row serves both formulations; see
+    :mod:`frequency.exact_model`.  Only constant coefficients move, so the
+    conservative direction of the binning is untouched.
+    """
     from .exact_model import add_coverage_constraints
 
     probabilities, diagnostics = add_bins_probabilities(prepared, variables)
-    add_coverage_constraints(prepared, variables, probabilities)
+    scale = prepared.config.probability_scale
+
+    scaled = {
+        target_id: float(scale) * probabilities[target_id]
+        for target_id in prepared.target_ids
+    }
+
+    add_coverage_constraints(prepared, variables, scaled)
 
     return probabilities, diagnostics

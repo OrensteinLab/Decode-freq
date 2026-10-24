@@ -19,6 +19,27 @@ injected at the start of the chain, at ``u[i, r, 0] = lambda_r``, which is why
 it works unchanged when the weights are themselves decision variables: no new
 product appears at the end.
 
+Units
+-----
+The continuous variables carry ``S * P`` rather than ``P``, where ``S`` is
+``config.probability_scale``.  The solver's feasibility tolerance is absolute
+and bottoms out at ``1e-9``, so with thresholds near ``1e-9`` a row written in
+probability units is satisfied by a design that produces nothing: the
+violation is smaller than the tolerance, every ``x_i`` goes free, and the
+solver reports full coverage within seconds.  Carried in units of ``S``, a
+violation of ``1e-9`` on a row means ``1e-9 / S`` in probability units.
+
+Rescaling only the coverage row does not achieve this: multiplying one row
+lifts its violation budget by the same factor as its content, while changing
+the variables' units leaves the per-row budget fixed as the content grows.
+Each step multiplies by a factor of at most one, so the leaf is ``S * P`` and
+never ``S**L * P``.
+
+Scaling does not address a binary resting just inside the integrality
+tolerance, where the gate ``W <= S * b`` leaks ``S * IntFeasTol`` against a
+requirement of ``S * f``.  Both carry ``S``, so the ratio is ``IntFeasTol / f``
+and no choice of ``S`` improves it; ``IntegralityFocus`` is set for that.
+
 What "exact" means here
 -----------------------
 There is no binning in the map from candidate choice to protein probability.
@@ -31,6 +52,8 @@ bit).  Bits depend only on (template, position, amino acid), so they are
 cached and shared between targets that need the same amino acid at the same
 position.  Prefix variables remain per target because the chain is.
 """
+
+from fractions import Fraction
 
 import gurobipy as gp
 from gurobipy import GRB
@@ -104,24 +127,70 @@ def _bit_variables(prepared, variables, r, j, amino_acid, cache):
     return bits
 
 
-def add_exact_probabilities(prepared, variables):
-    """Build the prefix chains and return the per-target probability expressions.
+def reachable_probability(prepared, target):
+    """The largest probability one template can give this target.
 
-    The returned mapping sends each target id to a linear expression equal to
-    ``P_i``, the mixture probability of that target.
+    Positions are chosen independently, so the product of the per-position
+    best is attained.  Mixing cannot beat it either: a convex combination is
+    at most its largest term.  Kept as a Fraction because the float would
+    underflow long before the arithmetic stops mattering.
+    """
+    reachable = Fraction(1)
+
+    for j, amino_acid in enumerate(target):
+        best = max(c.numerator(amino_acid) for c in prepared.menus[j])
+        reachable *= Fraction(best, prepared.denominator)
+
+    return reachable
+
+
+def initial_prefix(prepared, variables, r):
+    """``U[i, r, 0] = S * lambda_r``, the start of one scaled chain.
+
+    When the weights sit on a grid this is written straight from the grid
+    binaries.  Going through the weight variable instead would inherit that
+    variable's own tolerance slack, which ``S`` would then multiply back up to
+    the size of the threshold.
+    """
+    scale = prepared.config.probability_scale
+    selectors = variables.mixing_selectors
+
+    if selectors is not None:
+        return gp.quicksum(
+            float(scale * weight) * pick for weight, pick in selectors[r]
+        )
+
+    weight = variables.mixing[r]
+
+    if variables.mixing_is_variable:
+        return scale * weight
+
+    return float(scale * weight)
+
+
+def add_exact_probabilities(prepared, variables):
+    """Build the prefix chains.
+
+    Returns ``(probabilities, scaled, leaves)``.  ``scaled`` sends each target
+    id to an expression equal to ``S * P_i``, which the coverage rows are
+    written against; ``probabilities`` divides the scale back out, for
+    reporting only.
     """
     model = variables.model
     denominator = prepared.denominator
     width = bit_count(denominator)
+    scale = prepared.config.probability_scale
 
     bit_cache = {}
     leaves = {}
+    scaled = {}
 
     for target_id, target in zip(prepared.target_ids, prepared.targets):
         for r in range(prepared.n_templates):
-            # u[.., 0] is the mixing weight: a constant, or a variable when the
-            # weights are optimized.  Either way the chain below is linear.
-            previous = variables.mixing[r]
+            # U[.., 0] is the mixing weight in scaled units: a constant, or
+            # an expression over the grid binaries when optimized.  Either way
+            # the chain below is linear.
+            previous = initial_prefix(prepared, variables, r)
 
             for j, amino_acid in enumerate(target):
                 bits = _bit_variables(prepared, variables, r, j, amino_acid, bit_cache)
@@ -132,14 +201,14 @@ def add_exact_probabilities(prepared, variables):
                         previous,
                         bits[t],
                         name='w[{},{},{},{}]'.format(target_id, r, j, t),
-                        upper=1.0,
+                        upper=float(scale),
                     )
                     for t in range(width)
                 ]
 
                 current = model.addVar(
-                    lb=0.0, ub=1.0,
-                    name='u[{},{},{}]'.format(target_id, r, j + 1),
+                    lb=0.0, ub=float(scale),
+                    name='U[{},{},{}]'.format(target_id, r, j + 1),
                 )
 
                 model.addConstr(
@@ -161,37 +230,55 @@ def add_exact_probabilities(prepared, variables):
 
             leaves[target_id, r] = previous
 
-    probabilities = {
-        target_id: gp.quicksum(
+    for target_id in prepared.target_ids:
+        scaled[target_id] = gp.quicksum(
             leaves[target_id, r] for r in range(prepared.n_templates)
         )
+
+    probabilities = {
+        target_id: (1.0 / scale) * scaled[target_id]
         for target_id in prepared.target_ids
     }
 
-    return probabilities, leaves
+    return probabilities, scaled, leaves
 
 
-def add_coverage_constraints(prepared, variables, probabilities):
-    """``P_i >= f_i * x_i``.
+def add_coverage_constraints(prepared, variables, scaled):
+    """``S * P_i >= S * f_i * x_i``, the coverage row in scaled units.
+
+    ``scaled[target_id]`` must be an expression equal to ``S * P_i``; both
+    formulations build one, so this row serves them alike.
 
     No big-M is needed: when ``x_i`` is zero the right hand side is zero and
     the constraint is vacuous.  Contributions may come from several templates
     together, so no single template is required to clear the threshold.
+
+    A target whose threshold exceeds the best any design could give it is
+    pinned to zero, which the row would also imply but only to within the
+    solver's tolerance.
     """
     model = variables.model
+    scale = prepared.config.probability_scale
 
-    for target_id in prepared.target_ids:
-        threshold = float(prepared.thresholds[target_id])
+    for target_id, target in zip(prepared.target_ids, prepared.targets):
+        threshold = prepared.thresholds[target_id]
+
+        if threshold > reachable_probability(prepared, target):
+            model.addConstr(
+                variables.x[target_id] == 0,
+                name='unreachable[{}]'.format(target_id),
+            )
+            continue
 
         model.addConstr(
-            probabilities[target_id] >= threshold * variables.x[target_id],
+            scaled[target_id] >= float(scale * threshold) * variables.x[target_id],
             name='coverage[{}]'.format(target_id),
         )
 
 
 def build_exact_model(prepared, variables):
     """Add the exact probability chain and coverage to a common model."""
-    probabilities, leaves = add_exact_probabilities(prepared, variables)
-    add_coverage_constraints(prepared, variables, probabilities)
+    probabilities, scaled, leaves = add_exact_probabilities(prepared, variables)
+    add_coverage_constraints(prepared, variables, scaled)
 
     return probabilities, leaves

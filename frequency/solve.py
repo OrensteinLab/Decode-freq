@@ -14,6 +14,7 @@ from typing import Mapping, Optional, Sequence
 from gurobipy import GRB
 
 from .bins_model import build_bins_model
+from .config import FORMULATIONS
 from .common_model import (
     build_common_model,
     selected_candidates,
@@ -62,8 +63,12 @@ def solve(prepared, formulation=None):
     config = prepared.config
     formulation = formulation or config.frequency_formulation
 
-    if formulation not in ('bins', 'exact'):
-        raise ValueError('unknown formulation {!r}'.format(formulation))
+    if formulation not in FORMULATIONS:
+        raise ValueError(
+            'formulation must be one of {}, got {!r}'.format(
+                FORMULATIONS, formulation
+            )
+        )
 
     build_started = time.time()
 

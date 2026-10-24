@@ -142,6 +142,10 @@ class CommonVariables:
     x: Mapping[str, object]
     mixing: Sequence[object]
     mixing_is_variable: bool
+    # Per template, the (weight, selector) pairs when the weights sit on a
+    # grid.  The scaled chain starts from these rather than from the weight
+    # variable, so it does not inherit that variable's own tolerance slack.
+    mixing_selectors: Optional[Sequence[Sequence[tuple]]] = None
     support_states: Optional[Sequence[object]] = None
     size_selectors: Optional[Mapping[tuple, object]] = None
 
@@ -161,6 +165,9 @@ def build_common_model(prepared, name='frequency'):
     if config.solver.relative_mip_gap > 0:
         model.Params.MIPGap = config.solver.relative_mip_gap
     model.Params.Seed = config.solver.seed
+
+    if config.solver.presolve is not None:
+        model.Params.Presolve = config.solver.presolve
 
     # Scale the tolerances to the smallest threshold. See SolverConfig.
     for name, value in config.solver.tolerances_for(
@@ -184,7 +191,7 @@ def build_common_model(prepared, name='frequency'):
                 name='one_candidate[{},{}]'.format(r, j),
             )
 
-    mixing, mixing_is_variable = _build_mixing(model, config)
+    mixing, mixing_is_variable, mixing_selectors = _build_mixing(model, config)
 
     x = {
         target_id: model.addVar(vtype=GRB.BINARY, name='x[{}]'.format(target_id))
@@ -204,6 +211,7 @@ def build_common_model(prepared, name='frequency'):
         z=z,
         x=x,
         mixing=mixing,
+        mixing_selectors=mixing_selectors,
         mixing_is_variable=mixing_is_variable,
     )
 
@@ -214,20 +222,61 @@ def build_common_model(prepared, name='frequency'):
 
 
 def _build_mixing(model, config):
-    """Mixing weights as constants, or as continuous variables when optimized.
+    """Mixing weights as constants, or as variables when optimized.
 
     The weights are never derived from support sizes: mixing in proportion to
     support is a different model, not a consequence of the design.
-    """
-    if config.mixing_mode == 'optimized':
-        mixing = [
-            model.addVar(lb=0.0, ub=1.0, name='lambda[{}]'.format(r))
-            for r in range(config.n_templates)
-        ]
-        model.addConstr(gp.quicksum(mixing) == 1, name='mixing_sums_to_one')
-        return mixing, True
 
-    return [float(w) for w in config.weights()], False
+    With ``mixing_weight_step`` set, each weight is confined to a multiple of
+    that step, chosen by one binary per grid point.  The weight itself stays a
+    continuous variable tied to those binaries by an equality, so every model
+    downstream sees the same object either way and nothing else changes.  The
+    grid is a restriction of the continuous problem, so its optimum can only be
+    lower; it exists to match a reference run that used the same grid.
+    """
+    if config.mixing_mode != 'optimized':
+        return [float(w) for w in config.weights()], False, None
+
+    mixing = [
+        model.addVar(lb=0.0, ub=1.0, name='lambda[{}]'.format(r))
+        for r in range(config.n_templates)
+    ]
+    model.addConstr(gp.quicksum(mixing) == 1, name='mixing_sums_to_one')
+
+    step = config.mixing_weight_step
+
+    if step is None:
+        return mixing, True, None
+
+    grid = mixing_weight_grid(step)
+    selectors = []
+
+    for r, weight in enumerate(mixing):
+        picks = [
+            model.addVar(vtype=GRB.BINARY, name='W[{},{}]'.format(r, index))
+            for index in range(len(grid))
+        ]
+
+        model.addConstr(
+            gp.quicksum(picks) == 1, name='one_weight[{}]'.format(r)
+        )
+        model.addConstr(
+            weight == gp.quicksum(
+                float(grid[index]) * picks[index] for index in range(len(grid))
+            ),
+            name='weight_on_grid[{}]'.format(r),
+        )
+
+        selectors.append(list(zip(grid, picks)))
+
+    return mixing, True, selectors
+
+
+def mixing_weight_grid(step):
+    """The weights a template may take, as exact Fractions from 0 to 1."""
+    n_steps = int(Fraction(1) / step)
+
+    return [step * k for k in range(n_steps + 1)]
 
 
 def add_support_budget(prepared, variables):
@@ -341,6 +390,27 @@ def selected_mixing_weights(prepared, variables):
         return list(prepared.config.weights())
 
     raw = [Fraction(variable.X) for variable in variables.mixing]
+    step = prepared.config.mixing_weight_step
+
+    if step is not None:
+        # On a grid the chosen weight is a known exact Fraction, so snap to it
+        # instead of carrying the solver's float.  Anything further away than a
+        # quarter of a step means the binaries did not do their job.
+        snapped = []
+
+        for weight in raw:
+            nearest = step * round(weight / step)
+
+            if abs(weight - nearest) > step / 4:
+                raise ValueError(
+                    'optimized weight {} is not on the {} grid'.format(
+                        float(weight), step
+                    )
+                )
+
+            snapped.append(nearest)
+
+        raw = snapped
 
     # The solver satisfies sum == 1 only to its feasibility tolerance, so the
     # residual is moved onto the largest weight rather than renormalising all

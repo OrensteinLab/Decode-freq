@@ -22,8 +22,9 @@ with no quadratic or general constraints anywhere.
 ## Status
 
 Implemented and tested: the shared probability core, both formulations,
-optimized and fixed mixing weights, the exact DNA support budget, independent
-verification, JSON reporting and a CLI.
+optimized and fixed mixing weights (optionally confined to a grid via
+`mixing_weight_step`), the exact DNA support budget, independent verification,
+JSON reporting and a CLI.
 
 Not implemented, and refused with an explicit error rather than silently
 mishandled: variable gaps and mixed-length alignments
@@ -85,6 +86,30 @@ because the numerator can equal `D`.
 Note that `K=10` cannot represent `1/3` or `1/4` exactly, so uniform
 NNK-style designs need `K=12`, and `K=60` covers tenths, thirds and quarters
 together. Off-grid rows are rejected rather than rounded.
+
+### The chain is carried in scaled units
+
+Gurobi's feasibility tolerance is **absolute**, with a floor of `1e-9`. A
+coverage row written in probability units therefore stops constraining
+anything once `f` approaches that floor: a design producing nothing violates
+`P >= f*x` by only `f`, the solver takes the coverage for free, and reports
+full coverage in seconds.
+
+The continuous variables therefore carry `S*P` rather than `P`, where `S` is
+`probability_scale` (default `1e6`). A violation of `1e-9` on a row then means
+`1e-9/S` in probability units. This is a change of units, not an
+approximation; each step multiplies by a factor of at most one, so the leaf is
+`S*P` and never `S**L * P`.
+
+Rescaling only the coverage row does **not** work: multiplying one row lifts
+its violation budget by exactly as much as its content. The variables
+themselves have to change units.
+
+Scaling alone is also not enough. The gate `w <= U*b` leaks `S*IntFeasTol`
+whenever a binary rests just inside the integrality tolerance, against a
+requirement of `S*f`; both carry `S`, so no choice of `S` closes it. The
+solver parameters tighten `IntFeasTol` and set `IntegralityFocus` for small
+thresholds, and verification remains the authority on what was covered.
 
 ## Three quantities that are easy to confuse
 
@@ -218,9 +243,13 @@ frequency/
     common_model.py   shared selection, mixing, objective, support budget
     bins_model.py     positivity indicator, log sums, conservative bins
     exact_model.py    linked bits, product gates, weighted prefix chains
+    import_candidates.py  menus from a precomputed candidate file
     size_exact23.py   exact DNA support budget
     verify.py         solver-independent postvalidation
     reporting.py      normalised output schema
     solve.py          build, solve and verify
 decode_freq.py        CLI
+experiments/
+    threshold_grid.py     sweeps f = 1/M by sublibrary count
+    compare_formulations.py  bins against exact on identical menus
 ```

@@ -12,6 +12,7 @@ from itertools import combinations_with_replacement, product
 import pytest
 
 from conftest import TARGETS, make_config, prepare, third_base_candidate
+from frequency.common_model import mixing_weight_grid
 from frequency.probability import exact_mixture_probability, exact_target_probability
 from frequency.solve import solve
 
@@ -339,3 +340,49 @@ def test_impossible_support_budget_is_reported(toy_menus):
 
     with pytest.raises(ValueError, match='max_dna_support_sum'):
         solve(prepare(toy_menus, config), 'exact')
+
+
+# --------------------------------------------------------------------------
+# grid-restricted mixing weights
+# --------------------------------------------------------------------------
+
+def test_mixing_weight_grid_spans_zero_to_one():
+    grid = mixing_weight_grid(Fraction(1, 10))
+
+    assert len(grid) == 11
+    assert grid[0] == 0
+    assert grid[-1] == 1
+    assert all(w % Fraction(1, 10) == 0 for w in grid)
+
+
+@pytest.mark.parametrize('formulation', ['exact', 'bins'])
+def test_optimized_weights_land_on_the_grid(toy_menus, formulation):
+    """Both formulations must honour the grid, since it lives in the shared
+    model and the mixing variable is the same object either way."""
+    config = make_config(
+        '1/100', n_templates=2, mixing_mode='optimized',
+        formulation=formulation, mixing_weight_step=Fraction(1, 10),
+    )
+
+    result = solve(prepare(toy_menus, config), formulation)
+    weights = result.mixing_weights
+
+    assert sum(weights, Fraction(0)) == 1
+
+    for weight in weights:
+        assert weight % Fraction(1, 10) == 0, weight
+
+
+@pytest.mark.parametrize('formulation', ['exact', 'bins'])
+def test_grid_weights_cannot_beat_continuous_ones(toy_menus, formulation):
+    """The grid is a restriction, so its optimum is never the better one."""
+    def covered(step):
+        config = make_config(
+            '1/100', n_templates=2, mixing_mode='optimized',
+            formulation=formulation, mixing_weight_step=step,
+        )
+        result = solve(prepare(toy_menus, config), formulation)
+
+        return sum(result.verification.recomputed_coverage.values())
+
+    assert covered(Fraction(1, 10)) <= covered(None)

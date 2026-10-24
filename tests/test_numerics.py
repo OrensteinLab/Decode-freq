@@ -78,34 +78,57 @@ def test_a_threshold_comfortably_above_the_best_design_is_not_covered():
     assert result.verification.status == 'passed'
 
 
-def test_verifier_catches_a_claim_made_within_solver_tolerance():
-    """A margin at the solver's feasibility tolerance produces a false claim.
+@pytest.mark.parametrize('formulation', ['exact', 'bins'])
+def test_margin_under_solver_tolerance_is_still_refused(formulation):
+    """A threshold a mere 1e-6 above the best attainable is refused exactly.
 
-    Gurobi's feasibility tolerance is absolute and defaults to 1e-6, so with a
-    threshold only 1e-6 above the best attainable probability the solver can
-    satisfy ``P >= f * x`` with ``x = 1`` even though the design misses the
-    threshold. This is the hazard the specification's numerics section warns
-    about, and the reason coverage is never taken from the model's own
-    indicator.
+    Gurobi's feasibility tolerance is absolute, so a row written in
+    probability units would accept ``x = 1`` here: the design misses the
+    threshold by less than the tolerance.  The reachable maximum is known in
+    exact rational arithmetic before the model is built, so the target is
+    pinned to zero instead and the question never reaches the solver.
 
-    The design is still reported, but verification fails and the caller is
-    told, rather than the result being presented as frequency-feasible.
+    Verification remains the authority on what was covered; this is about not
+    handing it an avoidable false claim in the first place.
     """
     length = 4
     menus = deep_menus(length)
     target = 'Q' * length
 
     best = Fraction(9, 10) ** length
-    config = make_config(best + Fraction(1, 10 ** 6), n_templates=1)
-    result = solve(prepare(menus, config, targets=[target]), 'exact')
+    config = make_config(
+        best + Fraction(1, 10 ** 6), n_templates=1, formulation=formulation,
+    )
+    result = solve(prepare(menus, config, targets=[target]), formulation)
 
-    # The truth, recomputed in exact rational arithmetic.
     assert result.verification.recomputed_covered_count == 0
+    assert result.verification.model_coverage['target_1'] is False
+    assert result.verification.status == 'passed'
 
-    # The model claimed otherwise, and the verifier caught it.
+
+@pytest.mark.parametrize('formulation', ['exact', 'bins'])
+def test_a_threshold_near_the_tolerance_floor_still_designs(formulation):
+    """The regression this guards, at the thresholds the experiments use.
+
+    ``f = 1e-9`` is Gurobi's tightest feasibility tolerance.  Written in
+    probability units the coverage row is satisfied to tolerance by a design
+    that produces nothing, so the solver marks the target covered in moments
+    and delivers an empty design.  Scaled by what the target can reach, the
+    row is ``O(1)`` and the design has to be real.
+    """
+    length = 8
+    menus = deep_menus(length)
+    target = 'Q' * length
+
+    config = make_config(
+        Fraction(1, 10 ** 9), n_templates=1, formulation=formulation,
+    )
+    result = solve(prepare(menus, config, targets=[target]), formulation)
+
+    # Reachable: 0.9**8 is far above the threshold, so a real design exists.
+    assert result.verification.recomputed_covered_count == 1
     assert result.verification.model_coverage['target_1'] is True
-    assert result.verification.status == 'failed'
-    assert any('below the threshold' in f for f in result.verification.failures)
+    assert result.verification.status == 'passed', result.verification.failures
 
 
 def test_exactly_attainable_threshold_is_covered():
@@ -419,3 +442,30 @@ def test_tight_tolerances_make_a_small_threshold_verifiable():
 
     assert result.has_incumbent
     assert result.verification.status == 'passed'
+
+
+@pytest.mark.parametrize('formulation', ['exact', 'bins'])
+def test_scaling_does_not_move_the_threshold(formulation):
+    """The chain's units must not leak into what coverage means.
+
+    Both formulations hand the shared coverage row an expression in scaled
+    units, so if one of them forgets the scale its targets are judged against
+    a threshold off by that factor -- silently, since the result still
+    verifies: it is a correct answer to the wrong question.
+    """
+    length = 4
+    menus = deep_menus(length)
+    target = 'Q' * length
+    threshold = Fraction(9, 10) ** length / 2  # comfortably attainable
+
+    covered = {}
+
+    for scale in (1, 10 ** 6):
+        config = make_config(
+            threshold, n_templates=1, formulation=formulation,
+            probability_scale=scale,
+        )
+        result = solve(prepare(menus, config, targets=[target]), formulation)
+        covered[scale] = result.verification.recomputed_covered_count
+
+    assert covered[1] == covered[10 ** 6] == 1, covered
