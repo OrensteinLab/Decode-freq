@@ -77,7 +77,7 @@ def main():
     modes = [True, False] if args.compare_pruning else [True]
 
     print(f"dataset={args.dataset}  n_sequences={len(sequences)}  L={len(sequences[0])}  "
-          f"step={args.step}  bins={args.bins}  "
+          f"K={args.resolution}  bins={args.bins}  "
           f"time_limit={'none' if args.time_limit is None else f'{args.time_limit}s per solve'}",
           flush=True)
     print(f"thresholds: M = {', '.join(f'{int(m):,}' for m in args.m_values)} ({args.m_source})",
@@ -125,7 +125,7 @@ def _solve_one(sequences, threshold, n_templates, prune, candidates_file, args):
     cpu0 = _cpu_seconds()
     t0 = time.time()
 
-    common = dict(step=args.step, prune_dominated=prune, candidates_file=candidates_file,
+    common = dict(resolution=args.resolution, prune_dominated=prune, candidates_file=candidates_file,
                   time_limit=args.time_limit, mip_gap=args.mip_gap, threads=args.threads,
                   presolve=args.presolve, verbose=False, solve=False)
     if n_templates == 1:
@@ -297,20 +297,20 @@ class _CandidateSets:
                 continue
 
             label = "pruned" if prune else "unpruned"
-            print(f"generating {label} candidates (step={self.args.step}) ...", flush=True)
+            print(f"generating {label} candidates (K={self.args.resolution}) ...", flush=True)
             t0 = time.time()
             generated = {}
             for j in range(len(self.sequences[0])):
                 needed_aa = needed_amino_acids(self.sequences, j)
                 cands, probs = generate_position_candidates(
-                    needed_aa, self.args.step, prune_dominated=prune, use_gpu=self.args.gpu)
+                    needed_aa, self.args.resolution, prune_dominated=prune, use_gpu=self.args.gpu)
                 generated[j] = (needed_aa, cands, probs)
             total = sum(len(c) for _, c, _ in generated.values())
             print(f"  {total:,} candidates in {time.time() - t0:.1f}s", flush=True)
 
             fd, path = tempfile.mkstemp(suffix=".json", prefix=f"candidates_{label}_")
             os.close(fd)
-            save_candidates(path, self.args.step, prune, generated, dataset=self.args.dataset)
+            save_candidates(path, self.args.resolution, prune, generated, dataset=self.args.dataset)
             self.temp_paths.append(path)
             paths[prune] = path
         print(flush=True)
@@ -399,7 +399,7 @@ def _save(path, args, sequences, results):
     with open(path, "w") as f:
         json.dump({
             "dataset": args.dataset,
-            "step": args.step,
+            "resolution": args.resolution,
             "bins": args.bins,
             "n_sequences": len(sequences),
             "m_values": args.m_values,
@@ -423,7 +423,8 @@ def _parse_args():
                              "DeCoDe ran on this dataset (GFP-239: 1e5..1e9; 1XBI: 3.2e8)")
     parser.add_argument("-J", "--j-values", type=int, nargs="+", default=[1],
                         help="sublibrary counts to try (default: 1)")
-    parser.add_argument("--step", type=float, default=0.25, help="quantization step")
+    parser.add_argument("--resolution", "-K", type=int, default=1,
+                        help="synthesis resolution K (K=1 is the classical IUPAC space)")
     parser.add_argument("--bins", type=int, default=10,
                         help="how finely (0, f] is discretized. Only used when J > 1")
     parser.add_argument("--weights", default=None,

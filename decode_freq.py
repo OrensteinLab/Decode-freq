@@ -23,8 +23,10 @@ from decode_freq.seq_utils import load_sequences, template_to_json
 @click.argument('output_file', type=click.Path(writable=True), required=True)
 @click.option('--threshold', '-f', required=True, type=float,
               help='Minimum frequency f at which a target must be produced to count as covered.')
-@click.option('--step', default=0.25, show_default=True, type=float,
-              help='Quantization granularity for nucleotide frequencies.')
+@click.option('--resolution', '-K', default=1, show_default=True, type=int,
+              help='Synthesis resolution K: the largest number of measurable units of a '
+                   'single nucleotide that may be dispensed. K=1 is the classical IUPAC '
+                   'design space; larger K adds non-uniform mixtures.')
 @click.option('--sublib', default=1, show_default=True, type=int,
               help='Number of sublibraries (templates) J to design and pool.')
 @click.option('--bins', default=10, show_default=True, type=int,
@@ -45,7 +47,7 @@ from decode_freq.seq_utils import load_sequences, template_to_json
 @click.option('--mip-gap', default=None, type=float, help='Gurobi MIPGap.')
 @click.option('--threads', default=None, type=int, help='Gurobi Threads. Default: all cores.')
 @click.option('-q', '--quiet', is_flag=True, help='Suppress progress output.')
-def optimize_lib(sequence_file, output_file, threshold, step, sublib, bins, weights,
+def optimize_lib(sequence_file, output_file, threshold, resolution, sublib, bins, weights,
                  weight_step, candidates_file, gpu, no_prune, time_limit, mip_gap,
                  threads, quiet):
     """Design a degenerate codon library covering as many of SEQUENCE_FILE's
@@ -61,7 +63,7 @@ def optimize_lib(sequence_file, output_file, threshold, step, sublib, bins, weig
         click.echo(f'{len(sequences)} target sequences, L={len(sequences[0])} positions')
         click.echo(f'f={threshold:.3e}  step={step}  sublibraries={sublib}')
 
-    common = dict(step=step, prune_dominated=not no_prune, candidates_file=candidates_file,
+    common = dict(resolution=resolution, prune_dominated=not no_prune, candidates_file=candidates_file,
                   use_gpu=gpu, time_limit=time_limit, mip_gap=mip_gap, threads=threads,
                   verbose=verbose)
 

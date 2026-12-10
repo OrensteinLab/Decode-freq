@@ -102,9 +102,9 @@ def template_to_json(template):
 # --------------------------------------------------------------------------
 # Precomputed candidate sets
 #
-# Generating Cand_j for a high-diversity position at step=0.1 can take
+# Generating Cand_j for a high-diversity position at a large resolution can take
 # minutes, so scripts/generate_candidates.py writes them once and the solvers
-# load them back instead of recomputing. step and prune_dominated must match,
+# load them back instead of recomputing. resolution and prune_dominated must match,
 # since candidate sets generated under different settings are not
 # interchangeable.
 # --------------------------------------------------------------------------
@@ -117,11 +117,11 @@ def _open_maybe_gzip(path, mode):
     return open(path, mode)
 
 
-def save_candidates(path, step, prune_dominated, positions, dataset=None):
+def save_candidates(path, resolution, prune_dominated, positions, dataset=None):
     """`positions` maps position index -> (needed_aa, candidates, probs)."""
     payload = {
         "dataset": dataset,
-        "step": step,
+        "resolution": resolution,
         "prune_dominated": prune_dominated,
         "positions": {
             str(j): {
@@ -136,7 +136,7 @@ def save_candidates(path, step, prune_dominated, positions, dataset=None):
         json.dump(payload, f)
 
 
-def load_candidates(path, step, prune_dominated):
+def load_candidates(path, resolution, prune_dominated):
     """The `positions` block of a file written by `save_candidates`, keyed by
     position index as a string. Raises if it was generated under settings
     incompatible with this run.
@@ -145,10 +145,16 @@ def load_candidates(path, step, prune_dominated):
     is what every candidate file here was generated with."""
     with _open_maybe_gzip(path, "r") as f:
         saved = json.load(f)
-    if saved["step"] != step:
+    if "resolution" not in saved:
         raise ValueError(
-            f"candidates file {path!r} was generated at step={saved['step']}, "
-            f"but this run uses step={step} -- regenerate the file or fix --step"
+            f"candidates file {path!r} predates the volume-based enumeration (it records "
+            f"a frequency step, not a synthesis resolution). Its candidates come from a "
+            f"different design space and are not interchangeable -- regenerate it."
+        )
+    if saved["resolution"] != resolution:
+        raise ValueError(
+            f"candidates file {path!r} was generated at resolution={saved['resolution']}, "
+            f"but this run uses resolution={resolution} -- regenerate the file or fix --resolution"
         )
     if saved.get("prune_dominated", True) != prune_dominated:
         raise ValueError(
@@ -160,7 +166,7 @@ def load_candidates(path, step, prune_dominated):
     return saved["positions"]
 
 
-def position_candidates(sequences, position, step, prune_dominated, loaded_positions,
+def position_candidates(sequences, position, resolution, prune_dominated, loaded_positions,
                         use_gpu=False, verbose=False):
     """Cand_j for one position: taken from `loaded_positions` when that file
     covers it, otherwise generated. Raises rather than silently using a
@@ -176,7 +182,7 @@ def position_candidates(sequences, position, step, prune_dominated, loaded_posit
         # verbose is per-dedup-chunk progress, which would bury a solve under
         # thousands of lines. Use scripts/generate_candidates.py for that.
         cands, probs = generate_position_candidates(
-            needed_aa, step, prune_dominated=prune_dominated, use_gpu=use_gpu
+            needed_aa, resolution, prune_dominated=prune_dominated, use_gpu=use_gpu
         )
         source = ""
     else:

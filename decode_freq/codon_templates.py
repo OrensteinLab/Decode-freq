@@ -1,9 +1,17 @@
-"""Quantized degenerate-codon templates and the Prob_DNA / Prob_AA computations
-from Definitions 5-8 of the proposal (Section 3.2.1).
+"""Synthesizable degenerate-codon templates and the Prob_DNA / Prob_AA
+computations from Definitions 5-8 of the proposal (Section 3.2.1).
 
 A "nucleotide distribution" is a dict {base: frequency} over a subset of
-genetic_code.BASES whose frequencies are multiples of `step` and sum to 1
-(Definition 5's per-position simplex constraint), e.g. {"A": 0.3, "G": 0.7}.
+genetic_code.BASES, e.g. {"A": 0.25, "G": 0.75}. Which distributions are
+admissible is set by the synthesis resolution K: the bench controls the volume
+of each nucleotide dispensed, in whole multiples of the smallest measurable
+amount, so a mixture is an integer vector n in {0,...,K}^4 and the distribution
+is n_b / sum(n). The dispensed units need not sum to one unit of volume --
+only the ratio matters. See `synthesizable_base_distributions`.
+
+K=1 is exactly the 15 IUPAC degenerate symbols (uniform mixtures over each
+non-empty subset of bases), so it recovers classical degenerate-codon design;
+larger K strictly enlarges the space, and the families nest.
 
 A "codon template" is a tuple of three such distributions, one per base of a
 codon -- i.e. the three columns of T for one amino-acid position. The set of
@@ -20,12 +28,12 @@ backends:
 torch is imported lazily, inside the GPU backend only, so the default path
 stays numpy-only and the package is usable without torch installed. The
 backends agree exactly (up to the float rounding documented in
-`prune_dominated_with`); the GPU one exists for `step=0.1` and finer, where
-the largest positions do not finish on numpy in reasonable time -- a position
-needing all 4 bases at all 3 codon letters costs roughly `step^-3` per letter.
+`prune_dominated_with`). Raw enumeration grows steeply in K -- roughly
+|Pi_K|^3 per position -- so the GPU backend matters from K=3 or 4 upward.
 """
 
 import itertools
+import math
 import time
 
 import numpy as np
@@ -39,23 +47,35 @@ _BASE_IDX = {b: i for i, b in enumerate(BASES)}
 # Definitions 5-8: templates and their probabilities
 # --------------------------------------------------------------------------
 
-def quantized_base_distributions(bases, step):
-    """All distributions over `bases` with frequencies that are multiples of
-    `step` and sum to 1. `bases` is a tuple of 1-4 letters from {A,C,G,T}.
-    Returns a list of dicts, each mapping every base in `bases` to a frequency
-    (possibly 0, e.g. {"A": 1.0, "C": 0.0} for a 2-base subset)."""
-    n = len(bases)
-    levels = round(1 / step)
+def synthesizable_base_distributions(bases, resolution):
+    """Pi_K restricted to `bases`: every distribution realizable by dispensing
+    whole measurable units of each nucleotide.
+
+    `resolution` is K, the largest number of units of a single nucleotide that
+    may be dispensed. A mixture is an integer vector n in {0,...,K}^m, n != 0,
+    and the distribution is n_b / sum(n) -- the units need NOT sum to one unit
+    of volume, since only the ratio is physically meaningful.
+
+    Two vectors induce the same distribution exactly when one is a positive
+    multiple of the other, so the distinct distributions are indexed by the
+    primitive vectors (gcd 1); enumerating only those avoids generating
+    duplicates that the dedup reduction would have to remove later.
+
+    K=1 yields exactly the 15 IUPAC degenerate symbols -- the uniform mixtures
+    over each non-empty subset of the bases -- so K=1 recovers classical
+    degenerate-codon design and larger K strictly enlarges it. The families
+    nest: Pi_{K1} is a subset of Pi_{K2} whenever K1 <= K2.
+
+    `bases` is a tuple of 1-4 letters from {A,C,G,T}. Returns a list of dicts,
+    each mapping every base in `bases` to a frequency (possibly 0).
+    """
+    m = len(bases)
     dists = []
-    # all ways to write `levels` as an ordered sum of n non-negative integers
-    for cuts in itertools.combinations(range(levels + n - 1), n - 1):
-        parts = []
-        prev = -1
-        for cut in cuts:
-            parts.append(cut - prev - 1)
-            prev = cut
-        parts.append(levels + n - 1 - 1 - prev)
-        dists.append({b: round(p * step, 10) for b, p in zip(bases, parts)})
+    for units in itertools.product(range(resolution + 1), repeat=m):
+        if not any(units) or math.gcd(*units) != 1:
+            continue
+        total = sum(units)
+        dists.append({b: u / total for b, u in zip(bases, units)})
     return dists
 
 
@@ -78,7 +98,7 @@ def prob_aa_given_template(aa, template, codon_pool=None):
 # Candidate enumeration (Cand_j)
 # --------------------------------------------------------------------------
 
-def generate_position_candidates(needed_amino_acids, step, prune_zero=True,
+def generate_position_candidates(needed_amino_acids, resolution, prune_zero=True,
                                  prune_dominated=True, use_gpu=False,
                                  device=None, verbose=False):
     """Enumerate Cand_j, the candidate codon templates for one amino-acid
@@ -107,7 +127,7 @@ def generate_position_candidates(needed_amino_acids, step, prune_zero=True,
         candidates: list of codon templates (tuple of 3 dicts)
         probs: list aligned with `candidates`; probs[c][aa] = Prob_AA(aa | candidates[c])
     """
-    per_subpos_dists = _per_subposition_distributions(needed_amino_acids, step)
+    per_subpos_dists = _per_subposition_distributions(needed_amino_acids, resolution)
 
     if use_gpu:
         torch = _import_torch()
@@ -127,8 +147,8 @@ def generate_position_candidates(needed_amino_acids, step, prune_zero=True,
     return candidates, probs
 
 
-def _per_subposition_distributions(needed_amino_acids, step):
-    """The quantized distributions available at each of the codon's three
+def _per_subposition_distributions(needed_amino_acids, resolution):
+    """The synthesizable distributions available at each of the codon's three
     letters, with each letter's support restricted to the bases that actually
     occur in the needed amino acids' codons."""
     needed_codons = []
@@ -136,7 +156,8 @@ def _per_subposition_distributions(needed_amino_acids, step):
         needed_codons.extend(AA_TO_CODONS[aa])
 
     return [
-        quantized_base_distributions(tuple(sorted({codon[k] for codon in needed_codons})), step)
+        synthesizable_base_distributions(
+            tuple(sorted({codon[k] for codon in needed_codons})), resolution)
         for k in range(3)
     ]
 

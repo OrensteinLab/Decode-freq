@@ -118,13 +118,16 @@ NEG_LOG = -1000.0  # Omega: stand-in for log(0), far below any achievable real l
 # Part I -- one template (C1-C4)
 # --------------------------------------------------------------------------
 
-def solve_library(sequences, threshold, step=0.1, prune_dominated=True, candidates_file=None,
+def solve_library(sequences, threshold, resolution=1, prune_dominated=True, candidates_file=None,
                   use_gpu=False, time_limit=None, mip_gap=None, threads=None,
                   presolve=None, verbose=True, solve=True):
     """
     sequences: amino-acid strings, all the same length L (the target set A)
     threshold: f in (0, 1], minimum Prob_AA for a sequence to count as covered
-    step: quantization granularity for nucleotide frequencies
+    resolution: K, the synthesis resolution -- the largest number of
+        measurable units of a single nucleotide that may be dispensed.
+        K=1 is the classical IUPAC design space; larger K adds non-uniform
+        mixtures, and the families nest.
     prune_dominated: apply the exact dedup + dominance reduction to each
         position's candidate list. On by default; off only to verify that the
         reduction really does leave the optimum unchanged (scripts/compare_pruning.py).
@@ -142,7 +145,7 @@ def solve_library(sequences, threshold, step=0.1, prune_dominated=True, candidat
     sequences, L = validate_sequences(sequences)
     _check_threshold(threshold)
 
-    candidates, probs = _build_candidates(sequences, L, step, prune_dominated,
+    candidates, probs = _build_candidates(sequences, L, resolution, prune_dominated,
                                           candidates_file, use_gpu, verbose)
 
     log_f = math.log(threshold)
@@ -159,11 +162,15 @@ def solve_library(sequences, threshold, step=0.1, prune_dominated=True, candidat
     for j in range(L):
         model.addConstr(gp.quicksum(z[j]) == 1, name=f"C1_choose_one_{j}")  # C1
 
+    # tau[j][a] = log Prob_AA(a | candidate chosen at j), pinned by C2a.
+    tau = _add_tau(model, sequences, L, candidates, probs, z, tag="")
+
     # x[i] = sequence i is covered
     x = [model.addVar(vtype=GRB.BINARY, name=f"x_{i}") for i in range(len(sequences))]
     for i, seq in enumerate(sequences):
-        model.addConstr(log_prob_expr(seq, candidates, probs, z) >= log_f - M * (1 - x[i]),
-                        name=f"C2_cover_{i}")  # C2
+        model.addConstr(
+            gp.quicksum(tau[j][seq[j]] for j in range(L)) >= log_f - M * (1 - x[i]),
+            name=f"C2b_cover_{i}")  # C2b
 
     model.setObjective(gp.quicksum(x), GRB.MAXIMIZE)
     model.update()
@@ -213,7 +220,7 @@ def extract_solution(build_info):
 # Part II -- J pooled sublibraries (M1-M7)
 # --------------------------------------------------------------------------
 
-def solve_multi_template(sequences, threshold, n_templates, step=0.25, n_bins=10,
+def solve_multi_template(sequences, threshold, n_templates, resolution=1, n_bins=10,
                          weights=None, weight_step=0.1, prune_dominated=True,
                          candidates_file=None, use_gpu=False, time_limit=None,
                          mip_gap=None, threads=None, presolve=None,
@@ -244,7 +251,7 @@ def solve_multi_template(sequences, threshold, n_templates, step=0.25, n_bins=10
     weights, weight_grid = _resolve_weights(weights, weight_step, n_templates)
     optimize_weights = weights is None
 
-    candidates, probs = _build_candidates(sequences, L, step, prune_dominated,
+    candidates, probs = _build_candidates(sequences, L, resolution, prune_dominated,
                                           candidates_file, use_gpu, verbose)
 
     levels = _bin_levels(threshold, n_bins)
@@ -305,13 +312,19 @@ def solve_multi_template(sequences, threshold, n_templates, step=0.25, n_bins=10
     # x[i] = sequence i is covered
     x = [model.addVar(vtype=GRB.BINARY, name=f"x_{i}") for i in range(len(sequences))]
 
+    # tau[s][j][a], one block per sublibrary (M3a). The saving is larger here
+    # than in the single-template model, since otherwise all n*J rows of M3b
+    # would re-expand the candidate menus.
+    tau = [_add_tau(model, sequences, L, candidates, probs, z[s], tag=f"_{s}")
+           for s in range(n_templates)]
+
     for i, seq in enumerate(sequences):
         for s in range(n_templates):
             model.addConstr(gp.quicksum(y[i][s]) == 1, name=f"M2_one_bin_{i}_{s}")  # M2
             model.addConstr(
-                log_prob_expr(seq, candidates, probs, z[s]) + log_w[s]
+                gp.quicksum(tau[s][j][seq[j]] for j in range(L)) + log_w[s]
                 >= gp.quicksum(log_levels[b] * y[i][s][b] for b in range(len(levels))),
-                name=f"M3_bin_floor_{i}_{s}",  # M3
+                name=f"M3b_bin_floor_{i}_{s}",  # M3b
             )
         model.addConstr(
             gp.quicksum(normalized_levels[b] * y[i][s][b]
@@ -392,29 +405,52 @@ def extract_multi_template_solution(build_info):
 # Shared by both models
 # --------------------------------------------------------------------------
 
-def log_prob_expr(seq, candidates, probs, z_for_template):
-    """The linear expression for log Prob_AA(seq | T) -- the left-hand side of
-    C2, and of M3 before the share is added. Because exactly one z is 1 per
-    position (C1, M1), each position's inner sum collapses to the
-    log-probability of the candidate actually chosen there."""
-    expr = gp.LinExpr()
-    for j in range(len(candidates)):
-        aa = seq[j]
-        for c in range(len(candidates[j])):
-            p = probs[j][c].get(aa, 0.0)
-            v = math.log(p) if p > 0 else NEG_LOG
-            if v != 0.0:
-                expr += v * z_for_template[j][c]
-    return expr
+def _add_tau(model, sequences, L, candidates, probs, z_for_template, tag):
+    """Add the auxiliary variables tau[j][a] and their defining equalities
+    (C2a, or M3a once per sublibrary), returning a list of dicts keyed by
+    amino acid.
+
+    tau[j][a] is the log-probability that the candidate chosen at position j
+    produces amino acid a. Writing the coverage rows against tau instead of
+    re-expanding the candidate menu in every row is what keeps the model from
+    blowing up: the coefficient of z[j][c] depends on the target only through
+    the letter it needs at j, so n rows per position collapse to |N_j|.
+
+    Nonzeros go from n * sum_j |Cand_j| to sum_j |N_j| * |Cand_j| + n * L --
+    a factor of roughly n / mean(|N_j|), which is 14x on 1XBI.
+
+    This is exact rather than a relaxation: tau is fixed by an equality, so
+    substituting it back reproduces the original constraint. The feasible set
+    in (z, x), the optimum and the LP bound are all unchanged.
+    """
+    tau = []
+    for j in range(L):
+        tau_j = {}
+        for aa in sorted({seq[j] for seq in sequences}):
+            # lb must be given explicitly: Gurobi defaults to 0, which would
+            # force a log-probability to be non-negative and make the model
+            # infeasible. tau is in [NEG_LOG, 0] since every log p <= 0.
+            var = model.addVar(lb=NEG_LOG, ub=0.0, vtype=GRB.CONTINUOUS,
+                               name=f"tau{tag}_{j}_{aa}")
+            expr = gp.LinExpr()
+            for c in range(len(candidates[j])):
+                p = probs[j][c].get(aa, 0.0)
+                v = math.log(p) if p > 0 else NEG_LOG
+                if v != 0.0:
+                    expr += v * z_for_template[j][c]
+            model.addConstr(var == expr, name=f"C2a_tau_def{tag}_{j}_{aa}")
+            tau_j[aa] = var
+        tau.append(tau_j)
+    return tau
 
 
-def _build_candidates(sequences, L, step, prune_dominated, candidates_file, use_gpu, verbose):
+def _build_candidates(sequences, L, resolution, prune_dominated, candidates_file, use_gpu, verbose):
     """The per-position candidate menus Cand_j and their Prob_AA tables.
     candidates[j] = Cand_j; probs[j][c][aa] = Prob_AA(aa | candidate c)."""
-    loaded = load_candidates(candidates_file, step, prune_dominated) if candidates_file else {}
+    loaded = load_candidates(candidates_file, resolution, prune_dominated) if candidates_file else {}
     candidates, probs = [], []
     for j in range(L):
-        cands_j, probs_j = position_candidates(sequences, j, step, prune_dominated,
+        cands_j, probs_j = position_candidates(sequences, j, resolution, prune_dominated,
                                                loaded, use_gpu=use_gpu, verbose=verbose)
         candidates.append(cands_j)
         probs.append(probs_j)

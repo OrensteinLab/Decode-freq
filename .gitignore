@@ -26,11 +26,12 @@ figures/
 results/*candidates*.json
 candidates/*.json
 
-# 1XBI at step 0.1 compresses to 101 MB, just over GitHub's 100 MB hard limit,
-# so it cannot be pushed without Git LFS. Regenerate it with
-#   python3 scripts/generate_candidates.py 1xbi --step 0.1 --gpu \
-#       --out candidates/1xbi_step0.1.json.gz
+# Candidate sets above GitHub's 100 MB hard file limit, which cannot be pushed
+# without Git LFS. Regenerate with, for example
+#   python3 scripts/generate_candidates.py 1xbi -K 3 --gpu \
+#       --out candidates/1xbi_K3.json.gz
 candidates/1xbi_step0.1.json.gz
+candidates/1xbi_K3.json.gz
 
 # Python
 __pycache__/

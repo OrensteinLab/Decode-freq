@@ -1,24 +1,25 @@
 """Generate the per-position candidate templates Cand_j once and save them,
 so repeated solves don't pay for generation again.
 
-Generation is cheap at step=0.25 but dominates everything at step=0.1, where
-a position needing all 4 bases at all 3 codon letters has up to 286^3 ~ 23.4M
-raw tuples per amino acid. The largest such positions never completed on
-numpy, which is what the PyTorch backend (--gpu) exists for.
+Cost grows steeply in the synthesis resolution K: a position needing all 4
+bases at all 3 codon letters enumerates |Pi_K|^3 raw tuples per amino acid,
+and |Pi_K| over 4 bases is 15, 65, 225, 529 for K = 1, 2, 3, 4. The largest
+positions do not finish on numpy beyond small K, which is what the PyTorch
+backend (--gpu) exists for.
 
     # time a single position, and check the two backends agree
-    python3 scripts/generate_candidates.py gfp --position 45 --step 0.25 --gpu --compare
+    python3 scripts/generate_candidates.py gfp --position 45 -K 2 --gpu --compare
 
     # generate every position and save them for the solvers to load
-    python3 scripts/generate_candidates.py gfp --step 0.1 --gpu \
-        --out candidates/gfp_step0.1.json.gz
+    python3 scripts/generate_candidates.py gfp -K 2 --gpu \
+        --out candidates/gfp_K2.json.gz
 
 The saved file is what --candidates-file takes, on decode_freq.py and on the
 scripts here. An --out path ending in .gz is written compressed, which is
 worth doing -- these files shrink about 20x.
 
-candidates/gfp_step0.1.json.gz is already in the repository, so the GFP
-step=0.1 case can be solved without regenerating anything.
+Candidate files are specific to K: a file generated at one resolution is
+rejected at another, since the two enumerate different design spaces.
 """
 
 import argparse
@@ -32,13 +33,13 @@ from decode_freq.codon_templates import generate_position_candidates
 from decode_freq.seq_utils import DATASETS, load_sequences, needed_amino_acids, save_candidates
 
 
-def generate_one(sequences, position, step, prune_dominated, use_gpu, compare, verbose):
+def generate_one(sequences, position, resolution, prune_dominated, use_gpu, compare, verbose):
     needed_aa = needed_amino_acids(sequences, position)
     print(f"position {position}: {len(needed_aa)} amino acids {needed_aa}", flush=True)
 
     t0 = time.time()
     cands, probs = generate_position_candidates(
-        needed_aa, step, prune_dominated=prune_dominated, use_gpu=use_gpu, verbose=verbose)
+        needed_aa, resolution, prune_dominated=prune_dominated, use_gpu=use_gpu, verbose=verbose)
     elapsed = time.time() - t0
     backend = "gpu" if use_gpu else "numpy"
     print(f"  {backend}: {len(cands):,} candidates in {elapsed:.2f}s", flush=True)
@@ -47,7 +48,7 @@ def generate_one(sequences, position, step, prune_dominated, use_gpu, compare, v
         other = not use_gpu
         t0 = time.time()
         other_cands, other_probs = generate_position_candidates(
-            needed_aa, step, prune_dominated=prune_dominated, use_gpu=other, verbose=False)
+            needed_aa, resolution, prune_dominated=prune_dominated, use_gpu=other, verbose=False)
         other_elapsed = time.time() - t0
         print(f"  {'gpu' if other else 'numpy'}: {len(other_cands):,} candidates "
               f"in {other_elapsed:.2f}s", flush=True)
@@ -71,8 +72,8 @@ def main():
     parser.add_argument("dataset", help=f"dataset name ({', '.join(DATASETS)}) or a path")
     parser.add_argument("--position", type=int, default=None,
                         help="generate one position only (default: every position)")
-    parser.add_argument("--step", type=float, default=0.1,
-                        help="quantization step (default 0.1, the hard case)")
+    parser.add_argument("--resolution", "-K", type=int, default=1,
+                        help="synthesis resolution K (default 1, the classical IUPAC space)")
     parser.add_argument("--no-prune", action="store_true",
                         help="skip dedup + dominance pruning")
     parser.add_argument("--gpu", action="store_true", help="use the PyTorch backend")
@@ -88,12 +89,12 @@ def main():
     sequences = load_sequences(args.dataset)
     positions = [args.position] if args.position is not None else range(len(sequences[0]))
     print(f"dataset={args.dataset}  n_sequences={len(sequences)}  L={len(sequences[0])}  "
-          f"step={args.step}  backend={'gpu' if args.gpu else 'numpy'}\n", flush=True)
+          f"K={args.resolution}  backend={'gpu' if args.gpu else 'numpy'}\n", flush=True)
 
     generated, total_time, total_candidates = {}, 0.0, 0
     for j in positions:
         needed_aa, cands, probs, elapsed = generate_one(
-            sequences, j, args.step, not args.no_prune, args.gpu, args.compare, not args.quiet)
+            sequences, j, args.resolution, not args.no_prune, args.gpu, args.compare, not args.quiet)
         generated[j] = (needed_aa, cands, probs)
         total_time += elapsed
         total_candidates += len(cands)
@@ -102,7 +103,7 @@ def main():
           f"in {total_time:.1f}s total", flush=True)
 
     if args.out:
-        save_candidates(args.out, args.step, not args.no_prune, generated, dataset=args.dataset)
+        save_candidates(args.out, args.resolution, not args.no_prune, generated, dataset=args.dataset)
         print(f"saved -> {args.out}", flush=True)
 
 

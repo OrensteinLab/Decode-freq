@@ -29,11 +29,23 @@ derivation and labels every constraint with the name used below.
 
 In brief. The proposal leaves the template `T` continuous, which makes
 `Prob_AA(a_i | T) >= f` nonlinear -- a product of frequencies against a
-threshold. Quantizing every nucleotide frequency to a multiple of `step`
-makes the per-position choice finite, so each position gets a precomputed
+threshold. What the bench actually controls is the *volume* of each nucleotide
+dispensed, in whole multiples of the smallest measurable amount, so a mixture
+is an integer vector `n` in `{0..K}^4` and the distribution is `n_b / sum(n)`
+-- the units need not sum to one unit of volume, since only the ratio matters.
+The **synthesis resolution** `K` is an input to the problem.
+
+That makes the per-position choice finite, so each position gets a precomputed
 menu of **candidate codon templates** and a binary `z[j][c]` picks one of
 them. Taking logs turns the product into a sum, and coverage becomes the
-linear big-M constraint C2.
+linear big-M constraint C2b.
+
+`K=1` is exactly the 15 IUPAC degenerate symbols -- the uniform mixtures over
+each non-empty subset of bases -- so it recovers classical degenerate-codon
+design, and `K >= 2` strictly enlarges that space with non-uniform mixtures.
+The families nest (`Pi_K1` is contained in `Pi_K2` for `K1 <= K2`), so raising
+`K` can never reduce the attainable optimum. Sizes over four bases are 15, 65,
+225 and 529 for `K = 1, 2, 3, 4`.
 
 With `J > 1` sublibraries, synthesized separately and pooled with shares
 `w_s`, the library-wide probability is a *mixture* -- a weighted sum of
@@ -78,7 +90,7 @@ speedup. Install a build matching the machine's CUDA version; see
 
 ```bash
 python3 decode_freq.py examples/decode_gfp239_sequences.json \
-    results/gfp.json --threshold 1e-4 --step 0.25
+    results/gfp.json --threshold 1e-4 --resolution 1
 ```
 
 Input is a `.json` (`{"sequences": [...]}`, as in `examples/`), a ClustalW
@@ -92,7 +104,7 @@ Main options -- `--sublib` means what it does in DeCoDe:
 | option | meaning |
 | --- | --- |
 | `-f, --threshold` | the frequency floor `f` (required) |
-| `--step` | quantization granularity, default `0.25` |
+| `-K, --resolution` | synthesis resolution `K`, default `1` (the IUPAC space) |
 | `--sublib` | number of sublibraries `J`, default `1` |
 | `--bins` | how finely `(0, f]` is discretized, default `10`; only used when `--sublib > 1` |
 | `--weights` | pooling shares: omit for equal, `optimize` to let the solver choose, or e.g. `0.2,0.8` |
@@ -121,19 +133,22 @@ logs/                          run logs (gitignored)
 ### Precomputed candidates
 
 Enumerating each position's candidate templates does not depend on `f`, so it
-is worth doing once. `candidates/gfp_step0.1.json.gz` holds all 73 GFP-239
-positions at `step=0.1` (95,519 candidates after pruning), which is the case
-that is expensive to generate -- pass it to any solver or script with
-`--candidates-file` and generation is skipped entirely:
+is worth doing once, then reused with `--candidates-file`:
 
 ```bash
+python3 scripts/generate_candidates.py gfp -K 2 --out candidates/gfp_K2.json.gz
+
 python3 decode_freq.py examples/decode_gfp239_sequences.json results/gfp.json \
-    -f 1e-4 --step 0.1 --candidates-file candidates/gfp_step0.1.json.gz
+    -f 1e-4 -K 2 --candidates-file candidates/gfp_K2.json.gz
 ```
 
-`--step` must match the file's, or the load fails rather than silently using
-mismatched candidates. Files ending in `.gz` are read and written compressed
-(they shrink about 20x); generate more with `scripts/generate_candidates.py`.
+`-K` must match the file's, or the load fails rather than silently using
+candidates from a different design space. Files ending in `.gz` are read and
+written compressed (they shrink about 20x).
+
+Raw enumeration grows roughly as `|Pi_K|^3` per position, so generation is
+cheap at `K=1` and expensive well before `K=4`; use `--gpu` for the larger
+resolutions.
 
 ## Scripts
 
@@ -141,9 +156,9 @@ Each takes a dataset name (`gfp`, `1xbi`) or a path, and `--help` describes
 the rest.
 
 ```bash
-# precompute candidates 
-python3 scripts/generate_candidates.py gfp --step 0.1 --gpu \
-    --out candidates/gfp_step0.1.json.gz
+# precompute candidates
+python3 scripts/generate_candidates.py gfp -K 2 --gpu \
+    --out candidates/gfp_K2.json.gz
 
 # sweep thresholds x sublibraries; both axes default per dataset
 python3 scripts/run_experiment.py gfp --out results/gfp.json
@@ -178,7 +193,12 @@ solver, both exact -- neither can change the optimal objective:
    needed amino acid, any solution using B converts to an equally good one
    using A, touching nothing else. Drop B.
 
-Together these remove 93.2% of candidates on 1XBI at `step=0.25` and 99.2% on
-GFP-239. Verified exact on GFP-239 across all five of DeCoDe's thresholds at
-`step=0.25`: both sides reached proven optimality with identical objectives,
-and pruning ran 3.7-10.2x faster.
+Both reductions typically remove the large majority of candidates, and the
+proportion grows with `K`, since a larger menu contains more distributions
+that differ in their frequencies but not in any way the model can observe.
+
+The exactness claim can be checked end to end with `--compare-pruning`, which
+solves each grid point with and without pruning and diffs the answers. Note
+that the reduction percentages and speed-ups measured under the earlier
+frequency-grid enumeration do not carry over to the volume-based one and need
+re-measuring.
