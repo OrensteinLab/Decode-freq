@@ -2,34 +2,24 @@
 computations from Definitions 5-8 of the proposal (Section 3.2.1).
 
 A "nucleotide distribution" is a dict {base: frequency} over a subset of
-genetic_code.BASES, e.g. {"A": 0.25, "G": 0.75}. Which distributions are
-admissible is set by the synthesis resolution K: the bench controls the volume
-of each nucleotide dispensed, in whole multiples of the smallest measurable
-amount, so a mixture is an integer vector n in {0,...,K}^4 and the distribution
-is n_b / sum(n). The dispensed units need not sum to one unit of volume --
-only the ratio matters. See `synthesizable_base_distributions`.
-
-K=1 is exactly the 15 IUPAC degenerate symbols (uniform mixtures over each
-non-empty subset of bases), so it recovers classical degenerate-codon design;
-larger K strictly enlarges the space, and the families nest.
+genetic_code.BASES, e.g. {"A": 0.25, "G": 0.75}. Which ones are admissible is
+the model's input: a DistributionSet Pi. Two constructions are provided --
+`from_step(delta)` and `from_resolution(K)` -- and a hand-listed menu works
+just as well; the formulation never refers to which was used. The README
+compares the two and gives their sizes.
 
 A "codon template" is a tuple of three such distributions, one per base of a
-codon -- i.e. the three columns of T for one amino-acid position. The set of
-candidates enumerated for position j is Cand_j in the ILP (see ilp.py).
+codon -- the three columns of T for one amino-acid position. The candidates
+enumerated for position j are Cand_j in the ILP (see ilp.py).
 
 `generate_position_candidates` is the single entry point. Its two expensive
-steps -- the einsum tensor contraction that generates candidates, and the
-O(n^2)-shaped dominance filter that prunes them -- have two interchangeable
-backends:
-
-    use_gpu=False (default)  numpy, the reference implementation
-    use_gpu=True             PyTorch on CUDA or Apple MPS, same math
-
-torch is imported lazily, inside the GPU backend only, so the default path
-stays numpy-only and the package is usable without torch installed. The
-backends agree exactly (up to the float rounding documented in
-`prune_dominated_with`). Raw enumeration grows steeply in K -- roughly
-|Pi_K|^3 per position -- so the GPU backend matters from K=3 or 4 upward.
+steps -- the einsum contraction that generates candidates and the O(n^2)
+dominance filter that prunes them -- have interchangeable numpy (default) and
+PyTorch (`use_gpu=True`, CUDA or Apple MPS) backends, agreeing exactly up to
+the rounding documented in `prune_dominated_with`. torch is imported lazily
+inside the GPU path, so the package is usable without it. Raw enumeration is
+|Pi|^3 per position, so the GPU backend matters once Pi grows past a few
+dozen entries.
 """
 
 import itertools
@@ -38,7 +28,14 @@ import time
 
 import numpy as np
 
-from decode_freq.genetic_code import BASES, AA_TO_CODONS
+from decode_freq.genetic_code import BASES, AA_TO_CODONS, GAP
+
+# The gap codon: a position that synthesizes no DNA triplet at all. It is the
+# empty set of nucleotides, not a member of any distribution set, so it is
+# appended to a position's menu rather than enumerated from Pi. It produces
+# the gap symbol with probability 1 and no amino acid at all, which is what
+# lets one template code a shorter protein than another.
+GAP_CODON = "<gap>"
 
 _BASE_IDX = {b: i for i, b in enumerate(BASES)}
 
@@ -47,7 +44,94 @@ _BASE_IDX = {b: i for i, b in enumerate(BASES)}
 # Definitions 5-8: templates and their probabilities
 # --------------------------------------------------------------------------
 
-def synthesizable_base_distributions(bases, resolution):
+class DistributionSet:
+    """The admissible distribution set Pi: the finite menu of nucleotide
+    distributions a template may use at any one sub-position.
+
+    Build one with `from_resolution(K)` or `from_step(delta)`, or pass an
+    explicit list of {base: frequency} dicts over all four bases.
+    """
+
+    def __init__(self, distributions, label):
+        self.distributions = list(distributions)
+        self.label = label
+        for d in self.distributions:
+            total = sum(d.values())
+            if abs(total - 1.0) > 1e-9:
+                raise ValueError(
+                    f"every distribution in Pi must sum to 1 (got {total} for {d})")
+            if any(v < -1e-12 or v > 1 + 1e-12 for v in d.values()):
+                raise ValueError(f"frequencies must lie in [0, 1] (got {d})")
+
+    @classmethod
+    def from_resolution(cls, resolution):
+        """Pi_K: dispense n_b in {0..K} measurable units of each base and
+        normalize. The units need not sum to one unit of volume, since only
+        the ratio is physically meaningful, so K=1 already gives the 1/3 of a
+        three-base mixture."""
+        return cls(_resolution_distributions(BASES, resolution),
+                   f"K={resolution}")
+
+    @classmethod
+    def from_step(cls, step):
+        """Pi_delta: every frequency is a whole multiple of `step`, and the
+        chosen frequencies must themselves sum to 1."""
+        return cls(_step_distributions(BASES, step), f"delta={step}")
+
+    def restricted_to(self, bases):
+        """Pi restricted to a sub-position whose support is `bases`: the
+        members that place no frequency outside it, with the other bases
+        dropped from the dict. Used by reduction R1."""
+        kept = []
+        for d in self.distributions:
+            if any(v > 0 for b, v in d.items() if b not in bases):
+                continue
+            kept.append({b: d.get(b, 0.0) for b in bases})
+        return kept
+
+    def __len__(self):
+        return len(self.distributions)
+
+    def __repr__(self):
+        return f"DistributionSet({self.label}, |Pi|={len(self)})"
+
+
+def build_distribution_set(resolution=None, step=None):
+    """Pi from whichever construction the caller asked for.
+
+    Exactly one of `resolution` and `step` must be given: they build different
+    sets, so defaulting one of them silently would hide which design space a
+    run actually searched. Both are reported, so both must be stated.
+    """
+    if (resolution is None) == (step is None):
+        raise ValueError(
+            "give exactly one of resolution (-K, dispensed volume) or step "
+            "(frequency grid) -- they build different admissible sets, and "
+            "which one was used has to be recorded with the results")
+    if resolution is not None:
+        return DistributionSet.from_resolution(resolution)
+    return DistributionSet.from_step(step)
+
+
+def _step_distributions(bases, step):
+    """Distributions over `bases` whose frequencies are multiples of `step`
+    and sum to 1 -- the compositions of 1/step into len(bases) parts."""
+    m = len(bases)
+    levels = round(1 / step)
+    if abs(levels * step - 1.0) > 1e-9:
+        raise ValueError(f"step must divide 1 exactly (got {step})")
+    dists = []
+    for cuts in itertools.combinations(range(levels + m - 1), m - 1):
+        parts, prev = [], -1
+        for cut in cuts:
+            parts.append(cut - prev - 1)
+            prev = cut
+        parts.append(levels + m - 1 - 1 - prev)
+        dists.append({b: p / levels for b, p in zip(bases, parts)})
+    return dists
+
+
+def _resolution_distributions(bases, resolution):
     """Pi_K restricted to `bases`: every distribution realizable by dispensing
     whole measurable units of each nucleotide.
 
@@ -98,36 +182,62 @@ def prob_aa_given_template(aa, template, codon_pool=None):
 # Candidate enumeration (Cand_j)
 # --------------------------------------------------------------------------
 
-def generate_position_candidates(needed_amino_acids, resolution, prune_zero=True,
+def prob_symbol_given_codon(symbol, codon_template):
+    """Probability one codon template produces one sequence symbol, gaps
+    included. The gap codon produces the gap and nothing else; a nucleotide
+    mixture produces amino acids and never a gap."""
+    if codon_template == GAP_CODON:
+        return 1.0 if symbol == GAP else 0.0
+    if symbol == GAP:
+        return 0.0
+    return prob_aa_given_template(symbol, codon_template)
+
+
+def template_probability(template, sequence):
+    """Prob_AA(sequence | template), the product over positions.
+
+    Computed from the template itself rather than from a candidate menu, so it
+    is valid across menus built for different target subsets -- which is what
+    the greedy multi-template solver needs, since removing covered targets
+    shrinks the symbols each position must produce."""
+    p = 1.0
+    for codon, symbol in zip(template, sequence):
+        p *= prob_symbol_given_codon(symbol, codon)
+        if p == 0.0:
+            return 0.0
+    return p
+
+
+def generate_position_candidates(needed_amino_acids, distribution_set, prune_zero=True,
                                  prune_dominated=True, use_gpu=False,
                                  device=None, verbose=False):
     """Enumerate Cand_j, the candidate codon templates for one amino-acid
     position, restricted to the amino acids actually required there
     (`needed_amino_acids`).
 
-    Optimality argument: any frequency mass placed on a base that appears in
-    no codon of any needed amino acid strictly wastes probability (it can only
-    lower Prob_AA for the amino acids we care about), so an optimal template
-    never uses such bases -- we restrict each sub-position's support to the
-    bases that actually occur in the relevant codons.
+    Each sub-position's support is restricted to bases occurring in the
+    relevant codons: mass on any other base only lowers Prob_AA for the amino
+    acids that matter, so an optimal template never uses one.
 
-    prune_dominated: if True (default), also apply dedup + dominance pruning
-        (see `prune_dominated_with`) -- exact, never changes the achievable
-        optimum, typically cuts candidate counts by 90%+ on real data.
-    use_gpu: run both expensive steps on GPU via PyTorch instead of numpy.
-        Falls back to CPU automatically if no GPU is found, so it is safe on a
-        CPU-only machine -- just without the speedup. Requires torch.
-    device: an explicit torch device; `None` auto-detects (CUDA > MPS > CPU).
-        Ignored unless use_gpu.
-    verbose: print per-step progress and timings. Off by default (the solvers
-        print their own per-position summary); turn it on for the few
-        high-diversity positions where generation itself takes minutes.
+    prune_dominated: also apply dedup + dominance pruning (see
+        `prune_dominated_with`) -- exact, and typically cuts candidate counts
+        by 90%+ on real data.
+    use_gpu: run both expensive steps under PyTorch. Falls back to CPU if no
+        GPU is found, so it is safe anywhere torch is installed.
+    device: explicit torch device; None auto-detects (CUDA > MPS > CPU).
+    verbose: per-step progress and timings, for the few high-diversity
+        positions where generation itself takes minutes.
 
     Returns:
         candidates: list of codon templates (tuple of 3 dicts)
         probs: list aligned with `candidates`; probs[c][aa] = Prob_AA(aa | candidates[c])
     """
-    per_subpos_dists = _per_subposition_distributions(needed_amino_acids, resolution)
+    # The gap is produced by the gap codon, never by a nucleotide mixture, so
+    # it takes no part in the enumeration over Pi.
+    wants_gap = GAP in needed_amino_acids
+    needed_amino_acids = [a for a in needed_amino_acids if a != GAP]
+
+    per_subpos_dists = _per_subposition_distributions(needed_amino_acids, distribution_set)
 
     if use_gpu:
         torch = _import_torch()
@@ -144,10 +254,20 @@ def generate_position_candidates(needed_amino_acids, resolution, prune_zero=True
         candidates, probs = prune_dominated_with(candidates, probs, needed_amino_acids,
                                                  dominance_filter, verbose=verbose)
 
+    if wants_gap:
+        # Added after pruning on purpose: the gap codon neither dominates nor is
+        # dominated by any mixture (it is the only candidate producing the gap,
+        # and the only one producing no amino acid), so the reduction has
+        # nothing to say about it.
+        for probs_c in probs:
+            probs_c[GAP] = 0.0
+        candidates.append(GAP_CODON)
+        probs.append({aa: 0.0 for aa in needed_amino_acids} | {GAP: 1.0})
+
     return candidates, probs
 
 
-def _per_subposition_distributions(needed_amino_acids, resolution):
+def _per_subposition_distributions(needed_amino_acids, distribution_set):
     """The synthesizable distributions available at each of the codon's three
     letters, with each letter's support restricted to the bases that actually
     occur in the needed amino acids' codons."""
@@ -156,8 +276,8 @@ def _per_subposition_distributions(needed_amino_acids, resolution):
         needed_codons.extend(AA_TO_CODONS[aa])
 
     return [
-        synthesizable_base_distributions(
-            tuple(sorted({codon[k] for codon in needed_codons})), resolution)
+        distribution_set.restricted_to(
+            tuple(sorted({codon[k] for codon in needed_codons})))
         for k in range(3)
     ]
 
@@ -168,31 +288,23 @@ def _per_subposition_distributions(needed_amino_acids, resolution):
 
 def prune_dominated_with(candidates, probs, needed_amino_acids, dominance_filter, verbose=False):
     """Exact, optimum-preserving reduction of a candidate list. The dedup step
-    is shared; `dominance_filter(unique_vecs) -> surviving indices` is supplied
-    by whichever backend is in use.
+    is shared; `dominance_filter(unique_vecs) -> surviving indices` comes from
+    whichever backend is in use.
 
-    Step 1 (dedup): if two candidates induce the exact same Prob_AA vector
-    across `needed_amino_acids`, they are fully interchangeable as far as
-    the ILP is concerned (only the vector ever enters the model) -- keep one.
+    Dedup: only the Prob_AA vector ever enters the ILP, so two candidates
+    inducing the same vector are interchangeable -- keep one.
 
-    Step 2 (dominance): if candidate A's Prob_AA is >= candidate B's for
-    every needed amino acid (and > for at least one), B can never be part
-    of an optimal solution -- any solution using B can be converted into an
-    equally-good one using A instead (swap, touch nothing else; every
-    sequence's coverage constraint only gets easier to satisfy). Safe to
-    drop B.
+    Dominance: if A's Prob_AA >= B's for every needed amino acid, any solution
+    using B becomes an equally good one by swapping in A (every coverage
+    constraint only gets easier), so B is never needed.
 
-    Neither step can ever change the optimal objective value.
+    Neither step can change the optimal objective.
     """
-    # Round before using as a dedup/dominance key: different computation paths
-    # (sequential Python multiply-then-sum, numpy's float64 einsum, torch's
-    # float64-on-CUDA/CPU or float32-on-MPS tensor contraction) are all
-    # mathematically identical but land on different floating-point noise --
-    # float64 paths differ at ~1e-16, but float32 (required on Apple's MPS
-    # backend, which has no float64 support) only has ~7 significant decimal
-    # digits, so its noise floor is much coarser. 6 decimals is safely below
-    # float32's noise floor too, and still far finer than any real
-    # quantization step (>=0.05) used in practice.
+    # Round before keying: the numpy float64 einsum and torch's float32 on MPS
+    # (which has no float64) are mathematically identical but land on
+    # different noise -- ~1e-16 and ~7 significant digits respectively. 6
+    # decimals clears float32's noise floor and is still far finer than any
+    # quantization step in practice (>=0.05).
     n = len(candidates)
     if verbose:
         print(f"    dedup: scanning {n:,} candidates", flush=True)

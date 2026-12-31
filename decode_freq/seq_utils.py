@@ -10,15 +10,20 @@ import gzip
 import json
 import os
 
-from decode_freq.genetic_code import AMINO_ACIDS
+from decode_freq.genetic_code import GAP, SEQUENCE_SYMBOLS
+from decode_freq.codon_templates import GAP_CODON
 
 EXAMPLES_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples"
 )
 
-# Short names for the two benchmark sets carried over from DeCoDe's paper.
+# Short names for the benchmark sets carried over from DeCoDe's paper.
+# "gfp_full" (DeCoDe's gfp_exclude_long) is the variable-length one: 37 of its
+# 131 targets carry an alignment gap, so the set spans two protein lengths and
+# only a design with a gap codon can cover both.
 DATASETS = {
     "gfp": os.path.join(EXAMPLES_DIR, "decode_gfp239_sequences.json"),
+    "gfp_full": os.path.join(EXAMPLES_DIR, "decode_gfp_full_sequences.json"),
     "1xbi": os.path.join(EXAMPLES_DIR, "decode_1xbi_sequences.json"),
 }
 
@@ -72,7 +77,13 @@ def decode_limits(dataset):
 
 def validate_sequences(sequences):
     """Dedupe (preserving order -- A is a set), check every sequence has the
-    same length and only known amino-acid letters. Returns (sequences, L)."""
+    same length and only known symbols. Returns (sequences, L).
+
+    Targets of differing lengths are expressed as an alignment: the shorter
+    ones carry the gap symbol `-` where they have no residue, and a template
+    covers them by placing a gap codon at those positions. The sequences must
+    therefore already be aligned and of equal aligned length. Padding on the
+    right is not alignment and is deliberately not done here."""
     sequences = list(dict.fromkeys(sequences))
     if not sequences:
         raise ValueError("sequences must be non-empty")
@@ -80,33 +91,62 @@ def validate_sequences(sequences):
     L = len(sequences[0])
     for seq in sequences:
         if len(seq) != L:
-            raise ValueError("all sequences in A must have the same length")
-        bad = set(seq) - set(AMINO_ACIDS)
+            raise ValueError(
+                f"all sequences in A must have the same aligned length (got {L} "
+                f"and {len(seq)}). Targets of differing lengths are supported, but "
+                f"they must be aligned first, with '{GAP}' marking absent residues")
+        bad = set(seq) - SEQUENCE_SYMBOLS
         if bad:
-            raise ValueError(f"unknown amino acid letter(s) {sorted(bad)} in sequence {seq!r}")
+            raise ValueError(f"unknown symbol(s) {sorted(bad)} in sequence {seq!r}")
     return sequences, L
 
 
 def needed_amino_acids(sequences, position):
-    """The amino acids the target set actually requires at one position -- the
-    only ones a candidate template at that position has to produce."""
+    """The symbols the target set actually requires at one position -- the only
+    ones a candidate template there has to produce. May include the gap symbol,
+    which is produced by the gap codon rather than by any nucleotide mixture."""
     return sorted({seq[position] for seq in sequences})
 
 
 def template_to_json(template):
-    """A template T -- one codon template (3 {base: freq} dicts) per position --
-    as plain JSON data, dropping the zero-frequency bases so it stays readable."""
-    return [[{b: v for b, v in dist.items() if v > 0} for dist in codon] for codon in template]
+    """A template T -- one codon template per position -- as plain JSON data,
+    dropping the zero-frequency bases so it stays readable. A gap position is
+    written as the string "-" rather than a triple of distributions, since the
+    gap codon synthesizes no DNA triplet at all."""
+    out = []
+    for codon in template:
+        if codon == GAP_CODON:
+            out.append(GAP)
+        else:
+            out.append([{b: v for b, v in dist.items() if v > 0} for dist in codon])
+    return out
+
+
+def template_from_json(data):
+    """Inverse of `template_to_json`: a template read back from a result file,
+    ready to hand to `ilp.apply_warm_start` as a MIP start.
+
+    A gap is written as GAP ("-") but held in a menu as GAP_CODON ("<gap>"),
+    so it is mapped back here or the position goes unseeded. Zero-frequency
+    bases are not restored, which is harmless -- `_codon_key` drops them
+    before comparing anyway.
+    """
+    out = []
+    for codon in data:
+        if codon in (GAP, GAP_CODON):
+            out.append(GAP_CODON)
+        else:
+            out.append([{b: float(v) for b, v in dist.items()} for dist in codon])
+    return out
 
 
 # --------------------------------------------------------------------------
 # Precomputed candidate sets
 #
-# Generating Cand_j for a high-diversity position at a large resolution can take
+# Generating Cand_j for a high-diversity position over a large Pi can take
 # minutes, so scripts/generate_candidates.py writes them once and the solvers
-# load them back instead of recomputing. resolution and prune_dominated must match,
-# since candidate sets generated under different settings are not
-# interchangeable.
+# load them back instead of recomputing. Pi and prune_dominated must match,
+# since candidate sets built under different settings are not interchangeable.
 # --------------------------------------------------------------------------
 
 def _open_maybe_gzip(path, mode):
@@ -117,16 +157,18 @@ def _open_maybe_gzip(path, mode):
     return open(path, mode)
 
 
-def save_candidates(path, resolution, prune_dominated, positions, dataset=None):
+def save_candidates(path, distribution_set, prune_dominated, positions, dataset=None):
     """`positions` maps position index -> (needed_aa, candidates, probs)."""
     payload = {
         "dataset": dataset,
-        "resolution": resolution,
+        "distribution_set": distribution_set.label,
         "prune_dominated": prune_dominated,
         "positions": {
             str(j): {
                 "needed_amino_acids": needed_aa,
-                "candidates": [list(cand) for cand in cands],
+                # The gap codon is a bare string sentinel, not a triple of
+                # distributions; list() would shred it into its characters.
+                "candidates": [c if isinstance(c, str) else list(c) for c in cands],
                 "probs": probs,
             }
             for j, (needed_aa, cands, probs) in positions.items()
@@ -136,7 +178,7 @@ def save_candidates(path, resolution, prune_dominated, positions, dataset=None):
         json.dump(payload, f)
 
 
-def load_candidates(path, resolution, prune_dominated):
+def load_candidates(path, distribution_set, prune_dominated):
     """The `positions` block of a file written by `save_candidates`, keyed by
     position index as a string. Raises if it was generated under settings
     incompatible with this run.
@@ -145,16 +187,16 @@ def load_candidates(path, resolution, prune_dominated):
     is what every candidate file here was generated with."""
     with _open_maybe_gzip(path, "r") as f:
         saved = json.load(f)
-    if "resolution" not in saved:
+    if "distribution_set" not in saved:
         raise ValueError(
-            f"candidates file {path!r} predates the volume-based enumeration (it records "
-            f"a frequency step, not a synthesis resolution). Its candidates come from a "
-            f"different design space and are not interchangeable -- regenerate it."
+            f"candidates file {path!r} records no admissible set, so the design space "
+            f"it was built for is unknown -- regenerate it."
         )
-    if saved["resolution"] != resolution:
+    if saved["distribution_set"] != distribution_set.label:
         raise ValueError(
-            f"candidates file {path!r} was generated at resolution={saved['resolution']}, "
-            f"but this run uses resolution={resolution} -- regenerate the file or fix --resolution"
+            f"candidates file {path!r} was generated for {saved['distribution_set']}, "
+            f"but this run uses {distribution_set.label} -- the two enumerate different "
+            f"design spaces, so regenerate the file"
         )
     if saved.get("prune_dominated", True) != prune_dominated:
         raise ValueError(
@@ -166,7 +208,7 @@ def load_candidates(path, resolution, prune_dominated):
     return saved["positions"]
 
 
-def position_candidates(sequences, position, resolution, prune_dominated, loaded_positions,
+def position_candidates(sequences, position, distribution_set, prune_dominated, loaded_positions,
                         use_gpu=False, verbose=False):
     """Cand_j for one position: taken from `loaded_positions` when that file
     covers it, otherwise generated. Raises rather than silently using a
@@ -177,24 +219,34 @@ def position_candidates(sequences, position, resolution, prune_dominated, loaded
     entry = loaded_positions.get(str(position))
 
     if entry is None:
-        # Deliberately not forwarding `verbose`: that flag means "one summary
-        # line per position" here, whereas generate_position_candidates' own
-        # verbose is per-dedup-chunk progress, which would bury a solve under
-        # thousands of lines. Use scripts/generate_candidates.py for that.
+        # `verbose` is deliberately not forwarded: here it means one line per
+        # position, there per-dedup-chunk progress that would bury a solve.
         cands, probs = generate_position_candidates(
-            needed_aa, resolution, prune_dominated=prune_dominated, use_gpu=use_gpu
+            needed_aa, distribution_set, prune_dominated=prune_dominated, use_gpu=use_gpu
         )
         source = ""
     else:
-        if entry["needed_amino_acids"] != needed_aa:
+        # A superset is acceptable, not just an exact match: greedy's later
+        # rounds need fewer symbols than the file was built for. Sound because
+        # the extra probs entries are never read, and dominance over more
+        # coordinates discards less, so an optimal candidate is still there.
+        # A file built for another dataset still fails, being short something.
+        have = set(entry["needed_amino_acids"])
+        missing = set(needed_aa) - have
+        if missing:
             raise ValueError(
-                f"position {position}: candidates file has "
-                f"needed_amino_acids={entry['needed_amino_acids']}, but these sequences "
-                f"need {needed_aa} -- the file does not match this dataset/position"
+                f"position {position}: candidates file covers {sorted(have)}, but "
+                f"these sequences also need {sorted(missing)} -- the file does not "
+                f"match this dataset/position"
             )
-        cands = [tuple(cand) for cand in entry["candidates"]]
+        # The gap codon is stored as a bare string sentinel, not a triple of
+        # distributions; tuple() would shred it into its characters.
+        cands = [cand if isinstance(cand, str) else tuple(cand)
+                 for cand in entry["candidates"]]
         probs = entry["probs"]
-        source = " (loaded from file)"
+        source = " (loaded from file)" + (
+            f", superset of the {len(needed_aa)} needed here"
+            if len(have) > len(needed_aa) else "")
 
     if verbose:
         # 0-based, matching generate_candidates.py --position and the saved

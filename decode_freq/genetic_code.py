@@ -24,6 +24,16 @@ CODON_TABLE = {
 
 AMINO_ACIDS = sorted(set(CODON_TABLE.values()) - {"*"})
 
+# The gap symbol. Following DeCoDe, a template position may synthesize no DNA
+# triplet at all -- the empty set of nucleotides rather than any codon -- which
+# shortens the protein the template produces. A gap is a property of the
+# template, not a random outcome, so one template still codes proteins of a
+# single length and length variation requires more than one sublibrary.
+GAP = "-"
+
+# Symbols a target sequence may use: the amino acids plus the gap.
+SEQUENCE_SYMBOLS = frozenset(AMINO_ACIDS) | {GAP}
+
 # Amino acid -> list of codons that encode it (inverse mapping, f_genetic^-1)
 AA_TO_CODONS = {aa: [] for aa in AMINO_ACIDS}
 for codon, aa in CODON_TABLE.items():
@@ -32,6 +42,6 @@ for codon, aa in CODON_TABLE.items():
 
 
 def validate_sequence(seq: str) -> None:
-    bad = set(seq) - set(AMINO_ACIDS)
+    bad = set(seq) - SEQUENCE_SYMBOLS
     if bad:
-        raise ValueError(f"Unknown amino acid letter(s) {sorted(bad)} in sequence {seq!r}")
+        raise ValueError(f"Unknown symbol(s) {sorted(bad)} in sequence {seq!r}")
